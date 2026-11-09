@@ -1,14 +1,14 @@
-# APS 1:
+# Projeto Final:
 
 ## Integrantes do grupo:
 
-**Nome 1:**   ___
+**Nome 1:** Cauã Oliveira de Moraes Sarraf Ferri
 
-* **email:** ___
+* **email:** cauaomsf@al.insper.edu.br
 
-**Nome 2:**   ___
+**Nome 2:** João Victor Santos da Cruz
 
-* **email:** ___
+* **email:** joaovcs1@al.insper.edu.br
 
 ## Link de vídeos do youtube (quando houver):
 
