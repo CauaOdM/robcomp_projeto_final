@@ -25,7 +25,6 @@ setup(
     entry_points={
         'console_scripts': [
             'missao1 = projeto_final.missao_1:main',
-            'marcar_pontos = projeto_final.marcar_pontos:main',
         ],
     },
 )
