@@ -101,11 +101,35 @@ class Missao1(Node):
             self.falhar(f'Erro ao receber resposta do Nav2: {erro}')
 
     def feedback_callback(self, msg):
-        distancia = msg.feedback.distance_remaining
-        if math.isfinite(distancia) and distancia >= 0:
-            self.get_logger().info(
-                f'Distancia restante estimada pelo Nav2: {distancia:.2f} m',
-                throttle_duration_sec=2.0)
+        feedback = msg.feedback
+        atual = feedback.current_pose
+        p = atual.pose.position
+        q = atual.pose.orientation
+        alvo = self.destino.pose
+
+        yaw_atual = math.atan2(
+            2 * (q.w * q.z + q.x * q.y),
+            1 - 2 * (q.y**2 + q.z**2)
+        )
+
+        q_alvo = alvo.orientation
+        yaw_alvo = math.atan2(
+            2 * (q_alvo.w * q_alvo.z + q_alvo.x * q_alvo.y),
+            1 - 2 * (q_alvo.y**2 + q_alvo.z**2)
+        )
+
+        erro_angular = math.atan2(
+            math.sin(yaw_alvo - yaw_atual),
+            math.cos(yaw_alvo - yaw_atual)
+        )
+
+        self.get_logger().info(
+            f'Frame: {atual.header.frame_id} | '
+            f'Posicao: x={p.x:.2f}, y={p.y:.2f} | '
+            f'Distancia restante: {feedback.distance_remaining:.2f} m | '
+            f'Erro angular: {math.degrees(erro_angular):.1f} graus',
+            throttle_duration_sec=1.0
+        )
 
     def resultado_callback(self, future):
         try:
