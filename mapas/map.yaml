@@ -1,4 +1,4 @@
-image: map_novo.pgm
+image: map.pgm
 mode: trinary
 resolution: 0.05
 origin: [-3.7, -5.8, 0]
