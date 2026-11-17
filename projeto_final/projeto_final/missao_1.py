@@ -1,5 +1,5 @@
 from copy import deepcopy
-
+from action_msgs.msg import GoalStatus
 from geometry_msgs.msg import PoseStamped
 from nav2_msgs.action import NavigateToPose
 import rclpy
@@ -50,11 +50,21 @@ class Missao1(Node):
         future = self.nav_client.send_goal_async(goal)
         future.add_done_callback(self.resposta_nav)
 
-    def resposta_nav(self, future):
-        goal_handle = future.result()
-        result_future = goal_handle.get_result_async()
-        result_future.add_done_callback(self.resultado_nav)
+    def resultado_nav(self, future):
+        resultado = future.result()
 
+        if resultado.status == GoalStatus.STATUS_SUCCEEDED:
+            self.get_logger().info("MISSAO 1 CONCLUIDA!")
+        elif resultado.status == GoalStatus.STATUS_CANCELED:
+            self.get_logger().warning("Missao cancelada.")
+        else:
+            self.get_logger().error(
+                f"Navegacao terminou sem sucesso. Status: {resultado.status}"
+            )
+
+        # Encerra o programa em qualquer resultado final.
+        self.estado = "done"
+        
     def resultado_nav(self, _future):
         self.get_logger().info("MISSAO 1 CONCLUIDA!")
         self.estado = "done"
