@@ -50,6 +50,19 @@ class Missao1(Node):
         future = self.nav_client.send_goal_async(goal)
         future.add_done_callback(self.resposta_nav)
 
+        def resposta_nav(self, future):
+            goal_handle = future.result()
+
+            if not goal_handle.accepted:
+                self.get_logger().error("Nav2 rejeitou o destino.")
+                self.estado = "done"
+                return
+
+            self.get_logger().info("Destino aceito pelo Nav2.")
+
+            result_future = goal_handle.get_result_async()
+            result_future.add_done_callback(self.resultado_nav)
+
     def resultado_nav(self, future):
         resultado = future.result()
 
@@ -62,11 +75,6 @@ class Missao1(Node):
                 f"Navegacao terminou sem sucesso. Status: {resultado.status}"
             )
 
-        # Encerra o programa em qualquer resultado final.
-        self.estado = "done"
-        
-    def resultado_nav(self, _future):
-        self.get_logger().info("MISSAO 1 CONCLUIDA!")
         self.estado = "done"
 
     def control(self):
