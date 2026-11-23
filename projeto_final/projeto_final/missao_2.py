@@ -15,8 +15,8 @@ else:
 
 
 class Missao2(Node):
-    def __init__(self):
-        super().__init__('missao2_node')
+    def __init__(self, nome_no='missao2_node', topico_destino='/missao2/goal_pose'):
+        super().__init__(nome_no)
 
         self.estado = 'aguardar_creeper'
         self.etapa_navegacao = None
@@ -29,19 +29,32 @@ class Missao2(Node):
         self.navegacao = ClienteNavegacao(self)
         self.pega_creeper = PegaCreeper()
 
-        self.destino_sub = self.create_subscription(
-            PoseStamped,
-            '/missao2/goal_pose',
-            self.receber_destino,
-            10,
-        )
+        if topico_destino is not None:
+            self.destino_sub = self.create_subscription(
+                PoseStamped, topico_destino, self.receber_destino, 10,
+            )
+            self.get_logger().info(
+                f'Missao 2 pronta. Marque em {topico_destino} primeiro um ponto '
+                'perto do creeper e depois a saida. '
+                'A missao comeca apos receber os dois pontos.'
+            )
         self.timer = self.create_timer(0.1, self.control)
 
-        self.get_logger().info(
-            'Missao 2 pronta. Marque primeiro um ponto perto do creeper em '
-            '/missao2/goal_pose e depois a saida no mesmo topico. '
-            'A missao comeca apos receber os dois pontos.'
-        )
+    def iniciar(self, destino_creeper, destino_saida):
+        """Inicia o trecho do labirinto com os dois destinos ja definidos."""
+        if self.estado in ('aguardar_nav2', 'navegando', 'pegando'):
+            return False
+        if not destino_creeper.header.frame_id or not destino_saida.header.frame_id:
+            self.get_logger().warning('Os destinos precisam informar o frame.')
+            return False
+        self.destino_creeper = deepcopy(destino_creeper)
+        self.destino_saida = deepcopy(destino_saida)
+        self.destino = self.destino_creeper
+        self.etapa_navegacao = 'creeper'
+        self.aviso_nav2 = False
+        self.estado = 'aguardar_nav2'
+        self.get_logger().info('Destinos salvos. Iniciando a navegacao ate o creeper.')
+        return True
 
     def receber_destino(self, msg: PoseStamped):
         if self.estado not in ('aguardar_creeper', 'aguardar_saida'):
@@ -55,11 +68,7 @@ class Missao2(Node):
             self.estado = 'aguardar_saida'
             self.get_logger().info('Ponto perto do creeper salvo. Marque agora a saida.')
         elif self.estado == 'aguardar_saida':
-            self.destino_saida = deepcopy(msg)
-            self.destino = self.destino_creeper
-            self.etapa_navegacao = 'creeper'
-            self.estado = 'aguardar_nav2'
-            self.get_logger().info('Saida salva. Iniciando a navegacao ate o creeper.')
+            self.iniciar(self.destino_creeper, msg)
 
     def envia_goal(self):
         self.estado = 'navegando'

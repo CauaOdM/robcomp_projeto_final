@@ -101,3 +101,109 @@ publishers e a garra, sem comandar o robo:
 cd ~/colcon_ws/src/robcomp_projeto_final/projeto_final
 python3 -m pytest test/test_missao_2.py -q
 ```
+
+## Missao 3: linha amarela e encadeamento das missoes
+
+O arquivo `segue_linha.py` concentra a visao e o controle da faixa amarela.
+A classe `Missao3` estende `Missao2`: acrescenta o trecho de linha ate a
+entrada e depois chama `iniciar(destino_creeper, destino_saida)` da missao 2.
+Assim, a navegacao continua usando `ClienteNavegacao` da missao 1 e a coleta
+continua usando `PegaCreeper`. Execute apenas `missao3` para esse percurso;
+ela instancia os comportamentos necessarios.
+
+O modo padrao, `integrada`, executa o percurso solicitado:
+
+```text
+regiao inicial -> linha amarela -> entrada do labirinto
+               -> Nav2 ate o creeper -> coleta -> Nav2 ate a saida
+```
+
+Com o mapa, o AMCL e o Nav2 preparados, compile e execute:
+
+```bash
+cd ~/colcon_ws
+colcon build --packages-select projeto_final --symlink-install
+source install/setup.bash
+ros2 run projeto_final missao3 --ros-args -p use_sim_time:=true
+```
+
+No robo real, use `-p use_sim_time:=false`. Os parametros de coleta da
+missao 2, como `id_tag`, continuam disponiveis. Para abrir as janelas de
+camera da linha e da coleta, acrescente `-p mostrar_imagem:=true`.
+
+Prepare o robo sobre a linha de ida, orientado no sentido da entrada, e
+localize-o com **2D Pose Estimate**. Na ferramenta **2D Goal Pose** do RViz2,
+configure o topico `/missao3/goal_pose`, com frame global `map`. Marque antes
+da partida, nessa ordem:
+
+1. Um ponto na entrada do labirinto, sobre o trajeto da linha.
+2. Um ponto livre perto do creeper, com a seta apontando para ele.
+3. A saida do labirinto.
+
+O robo aguarda os tres pontos e uma pose em `/amcl_pose` antes de comecar.
+Ao ficar a ate 0,30 m do ponto da entrada, publica a parada do segue-linha
+e inicia a missao 2 com os dois destinos restantes. Nao pede novos cliques
+durante o percurso. Na saida, para mantendo o creeper erguido.
+
+O trecho do enunciado da missao 3 avalia tambem a linha de volta, da saida
+ate a regiao inicial. Os modos abaixo permitem demonstrar separadamente
+os dois trechos de linha:
+
+| Modo | Comando adicional | Ponto a marcar em `/missao3/goal_pose` | Execucao |
+| --- | --- | --- | --- |
+| `ida` | `-p modo:=ida` | Entrada do labirinto | Segue a linha da regiao inicial ate a entrada e para. |
+| `volta` | `-p modo:=volta` | Ponto dentro da regiao inicial | Partindo da saida, segue a linha de volta e para dentro da regiao. |
+
+Por exemplo:
+
+```bash
+ros2 run projeto_final missao3 --ros-args -p use_sim_time:=true -p modo:=volta
+```
+
+No modo `volta`, prepare o robo na saida, sobre a linha e apontando no
+sentido da regiao inicial. Marque um ponto suficientemente dentro dessa
+regiao, considerando o raio de parada de 0,30 m. Nos modos `ida` e `volta`,
+nao ha navegacao para o creeper nem comandos de coleta.
+
+O segue-linha usa a metade inferior da imagem, mascara HSV amarela,
+morfologia, centroide do maior contorno e erro horizontal normalizado,
+com controle proporcional. O ZIP foi referencia para essa divisao e para
+a busca da faixa. Quando perde a linha, procura girando no lugar para o
+lado da ultima deteccao. Sem imagens atuais, publica velocidade zero.
+Uma busca sem sucesso por 20 s encerra o comportamento com erro.
+
+Parametros para ajuste no robo:
+
+- `velocidade_linha`: 0,18 m/s, com reducao nas curvas.
+- `ganho_linha`: -0,8; o giro e limitado a 0,5 rad/s em modulo.
+- `tempo_limite_sem_linha_s`: 20 s.
+- `raio_parada_m`: 0,30 m.
+- `tempo_limite_trajeto_s`: 180 s para o trecho de linha.
+
+A parada depende da localizacao no mapa, nao do desaparecimento da faixa.
+Durante o movimento, a missao interrompe o trecho se o AMCL ficar mais
+de 5 s sem atualizar. Uma falha da linha, do Nav2 ou da coleta impede a
+continuacao automatica para a etapa seguinte.
+
+Para testar somente o controlador, sem parada por ponto do mapa:
+
+```bash
+ros2 run projeto_final segue_linha --ros-args -p use_sim_time:=true
+```
+
+O programa independente segue enquanto encontra a linha; a missao e quem
+determina onde terminar o trajeto. Os ganhos, a mascara e as distancias
+precisam ser conferidos na pista e com a camera usadas na demonstracao.
+
+Referencias da disciplina:
+
+- [Segue-linha e controle proporcional](https://insper.github.io/robotica-computacional/modulos/07-controle/atividades/2-segue-linha/).
+- [Enunciado das missoes](https://insper.github.io/robotica-computacional/projeto/enunciado/).
+- [Publicacao de pose do AMCL no Nav2 Humble](https://api.nav2.org/nav2-humble/html/amcl__node_8cpp_source.html).
+
+Para verificar os testes de linha, encadeamento e regressao da coleta:
+
+```bash
+cd ~/colcon_ws/src/robcomp_projeto_final/projeto_final
+python3 -m pytest test -q
+```

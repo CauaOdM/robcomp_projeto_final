@@ -27,6 +27,7 @@ setup(
             'missao1 = projeto_final.missao_1:main',
             'missao2 = projeto_final.missao_2:main',
             'pega_creeper = projeto_final.pega_creeper:main',
+            'segue_linha = projeto_final.segue_linha:main',
             'missao3 = projeto_final.missao_3:main',
             'missao4 = projeto_final.missao_4:main'
         ],

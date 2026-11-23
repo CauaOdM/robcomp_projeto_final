@@ -1,305 +1,192 @@
+"""Orquestra a linha amarela e reutiliza a missao 2 dentro do labirinto."""
+
 from copy import deepcopy
 import math
 
-import cv2
-from action_msgs.msg import GoalStatus
-from cv_bridge import CvBridge
-from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped, Twist
-from rclpy.node import Node
-from rclpy.qos import QoSProfile, ReliabilityPolicy
-from sensor_msgs.msg import CompressedImage
+from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped
 import rclpy
+from rclpy.executors import SingleThreadedExecutor
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 
 if __package__:
-    from .missao_1 import ClienteNavegacao
-    from .missao_2 import ColetaCreeper
+    from .missao_2 import Missao2
+    from .segue_linha import SegueLinha
 else:
-    from missao_1 import ClienteNavegacao
-    from missao_2 import ColetaCreeper
+    from missao_2 import Missao2
+    from segue_linha import SegueLinha
 
 
-class Missao3(Node):
+class Missao3(Missao2):
     def __init__(self):
-        super().__init__('missao3_node')
+        # A missao 3 acrescenta a linha ao fluxo ja implementado na missao 2.
+        super().__init__(nome_no='missao3_node', topico_destino=None)
+        self.declare_parameter('modo', 'integrada')
+        self.declare_parameter('raio_parada_m', 0.30)
+        self.declare_parameter('tempo_limite_trajeto_s', 180.0)
+        self.modo = self.get_parameter('modo').value
+        self.raio_parada = self.get_parameter('raio_parada_m').value
+        self.tempo_limite_trajeto = self.get_parameter('tempo_limite_trajeto_s').value
+        if (
+            self.modo not in ('integrada', 'ida', 'volta')
+            or not math.isfinite(self.raio_parada) or self.raio_parada <= 0.0
+            or not math.isfinite(self.tempo_limite_trajeto)
+            or self.tempo_limite_trajeto <= 0.0
+        ):
+            raise ValueError('Parametros da missao 3 invalidos.')
 
-        self.estado = 'aguardar_entrada'
-        self.etapa_nav = None
-        self.goal_nav = None
-        self.coleta_iniciada = False
-        self.aviso_nav2 = False
-        self.aviso_localizacao = False
-
-        self.x_entrada = None
-        self.y_entrada = None
+        self.estado = 'aguardar_destinos'
+        self.destinos = []
         self.robo_x = None
         self.robo_y = None
-        self.raio_parada = 0.30
-
-        self.bridge = CvBridge()
-        self.twist = Twist()
-        self.centro_faixa = None
-        self.erro_lateral = None
-        self.meia_largura = None
-        self.velocidade_linha = 0.22
-        self.kp = -0.15
-        self.velocidade_busca = -0.4
-
-        self.state_machine = {
-            'aguardar_entrada': self.aguardar_goal,
+        self.inicio_movimento_sem_pose = None
+        self.inicio_linha = None
+        self.aviso_localizacao = False
+        # A missao confere a chegada ANTES de cada comando de movimento.
+        self.seguidor = SegueLinha(controle_externo=True)
+        self.estados_linha = {
             'aguardar_localizacao': self.aguardar_localizacao,
             'seguir_linha': self.seguir_linha,
-            'procurar_linha': self.procurar_linha,
-            'aguardar_creeper': self.aguardar_goal,
-            'aguardar_nav2': self.aguardar_nav2,
-            'navegando': self.navegando,
-            'pegando': self.controlar_coleta,
-            'aguardar_saida': self.aguardar_goal,
-            'done': self.done,
-            'erro': self.erro,
         }
-
-        camera_qos = QoSProfile(
-            depth=10,
-            reliability=ReliabilityPolicy.BEST_EFFORT,
+        self.destino_sub = self.create_subscription(
+            PoseStamped, '/missao3/goal_pose', self.receber_goal_rviz, 10,
         )
+        # AMCL publica a ultima pose com TRANSIENT_LOCAL. BEST_EFFORT aceita
+        # tambem publicadores RELIABLE, sem exigir uma taxa alta de mensagens.
         self.create_subscription(
-            CompressedImage,
-            '/camera/image_raw/compressed',
-            self.receber_imagem,
-            camera_qos,
+            PoseWithCovarianceStamped, '/amcl_pose', self.receber_pose,
+            QoSProfile(
+                depth=1, reliability=ReliabilityPolicy.BEST_EFFORT,
+                durability=DurabilityPolicy.TRANSIENT_LOCAL,
+            ),
         )
-        self.create_subscription(
-            PoseWithCovarianceStamped,
-            '/amcl_pose',
-            self.receber_pose,
-            10,
+        instrucao = (
+            'marque entrada, ponto perto do creeper e saida, nessa ordem'
+            if self.modo == 'integrada'
+            else 'marque a entrada do labirinto' if self.modo == 'ida'
+            else 'marque o ponto de parada dentro da regiao inicial'
         )
-        self.create_subscription(
-            PoseStamped,
-            '/missao3/goal_pose',
-            self.receber_goal_rviz,
-            10,
-        )
-
-        self.navegacao = ClienteNavegacao(self)
-        self.cmd_vel_pub = self.create_publisher(Twist, 'cmd_vel', 10)
-        self.coleta_creeper = ColetaCreeper()
-        self.timer = self.create_timer(0.1, self.control)
-
         self.get_logger().info(
-            'Missao 3 pronta. No RViz2, publique em /missao3/goal_pose: '
-            '1) entrada do labirinto; 2) ponto perto do creeper; 3) saida.'
+            f'Missao 3 ({self.modo}): {instrucao} em /missao3/goal_pose. '
+            'O robo aguarda todos os pontos antes de partir.'
         )
 
     def receber_pose(self, msg: PoseWithCovarianceStamped):
-        self.robo_x = msg.pose.pose.position.x
-        self.robo_y = msg.pose.pose.position.y
+        x = msg.pose.pose.position.x
+        y = msg.pose.pose.position.y
+        if msg.header.frame_id != 'map' or not math.isfinite(x) or not math.isfinite(y):
+            return
+        self.robo_x = x
+        self.robo_y = y
+        self.inicio_movimento_sem_pose = None
 
     def receber_goal_rviz(self, msg: PoseStamped):
-        if msg.header.frame_id != 'map':
-            self.get_logger().error(
-                'Os goals do RViz2 precisam estar no frame map.'
-            )
-            self.estado = 'erro'
+        if self.estado != 'aguardar_destinos':
             return
+        if (
+            msg.header.frame_id != 'map'
+            or not math.isfinite(msg.pose.position.x)
+            or not math.isfinite(msg.pose.position.y)
+        ):
+            self.get_logger().warning('Goal ignorado: use coordenadas finitas no frame map.')
+            return
+        self.destinos.append(deepcopy(msg))
+        quantidade = 3 if self.modo == 'integrada' else 1
+        if len(self.destinos) < quantidade:
+            proximo = 'ponto perto do creeper' if len(self.destinos) == 1 else 'saida'
+            self.get_logger().info(f'Ponto salvo. Marque agora {proximo}.')
+            return
+        self.estado = 'aguardar_localizacao'
+        self.get_logger().info('Destinos salvos; aguardando a localizacao para seguir a linha.')
 
-        if self.estado == 'aguardar_entrada':
-            self.x_entrada = msg.pose.position.x
-            self.y_entrada = msg.pose.position.y
-            self.estado = 'aguardar_localizacao'
-            self.get_logger().info(
-                f'Entrada definida em ({self.x_entrada:.2f}, '
-                f'{self.y_entrada:.2f}).'
-            )
-        elif self.estado == 'aguardar_creeper':
-            self.etapa_nav = 'creeper'
-            self.goal_nav = deepcopy(msg)
-            self.estado = 'aguardar_nav2'
-            self.aviso_nav2 = False
-            self.get_logger().info('Goal perto do creeper recebido.')
-        elif self.estado == 'aguardar_saida':
-            self.etapa_nav = 'saida'
-            self.goal_nav = deepcopy(msg)
-            self.estado = 'aguardar_nav2'
-            self.aviso_nav2 = False
-            self.get_logger().info('Goal da saida recebido.')
-
-    def aguardar_goal(self):
-        self.twist = Twist()
+    def agora(self):
+        return self.get_clock().now().nanoseconds / 1_000_000_000
 
     def aguardar_localizacao(self):
         if self.robo_x is None or self.robo_y is None:
             if not self.aviso_localizacao:
-                self.get_logger().info('Aguardando a localizacao do robo em /amcl_pose.')
+                self.get_logger().info(
+                    'Localize o robo com 2D Pose Estimate; aguardando /amcl_pose.'
+                )
                 self.aviso_localizacao = True
-            self.twist = Twist()
             return
-
-        self.aviso_localizacao = False
-        self.get_logger().info('Seguindo a linha ate a entrada do labirinto.')
+        self.inicio_linha = self.agora()
+        self.seguidor.reset()
         self.estado = 'seguir_linha'
+        self.get_logger().info('Seguindo a linha amarela ate o ponto marcado.')
 
     def seguir_linha(self):
-        distancia = math.hypot(
-            self.x_entrada - self.robo_x,
-            self.y_entrada - self.robo_y,
-        )
+        # O AMCL pode ficar sem publicar quando o robo esta parado. A espera
+        # por novas poses so conta enquanto a linha comanda movimento.
+        if (
+            self.inicio_movimento_sem_pose is not None
+            and self.agora() - self.inicio_movimento_sem_pose > 5.0
+        ):
+            self.falhar_linha('Localizacao AMCL sem atualizacao durante o trajeto.')
+            return
+        if self.agora() - self.inicio_linha >= self.tempo_limite_trajeto:
+            self.falhar_linha('Tempo limite do trajeto de linha excedido.')
+            return
+        destino = self.destinos[0].pose.position
+        distancia = math.hypot(destino.x - self.robo_x, destino.y - self.robo_y)
         if distancia <= self.raio_parada:
-            self.twist = Twist()
-            self.cmd_vel_pub.publish(self.twist)
-            self.estado = 'aguardar_creeper'
-            self.get_logger().info(
-                'Entrada alcancada. Marque agora um goal perto do creeper.'
-            )
+            # stop publica zero e desativa o segue-linha antes de liberar o Nav2.
+            self.seguidor.stop()
+            if self.modo == 'integrada':
+                self.get_logger().info('Entrada alcancada. Iniciando a missao 2 no labirinto.')
+                if not self.iniciar(self.destinos[1], self.destinos[2]):
+                    self.falhar_linha('Nao foi possivel iniciar o trecho do labirinto.')
+            else:
+                self.estado = 'done'
+                self.get_logger().info(
+                    f'MISSAO 3 ({self.modo}) CONCLUIDA: ponto de parada alcancado.'
+                )
             return
-
-        if self.erro_lateral is None:
-            self.twist = Twist()
-            self.estado = 'procurar_linha'
+        self.seguidor.control()
+        if self.seguidor.robot_state == 'erro':
+            self.falhar_linha(self.seguidor.motivo_falha)
             return
-
-        self.twist.linear.x = self.velocidade_linha
-        self.twist.angular.z = max(
-            -0.5,
-            min(0.5, self.kp * self.erro_lateral),
+        movendo = (
+            self.seguidor.twist.linear.x != 0.0
+            or self.seguidor.twist.angular.z != 0.0
         )
+        if not movendo:
+            self.inicio_movimento_sem_pose = None
+        elif self.inicio_movimento_sem_pose is None:
+            self.inicio_movimento_sem_pose = self.agora()
 
-    def procurar_linha(self):
-        if self.erro_lateral is not None:
-            self.estado = 'seguir_linha'
-            self.seguir_linha()
-            return
-
-        self.twist = Twist()
-        self.twist.angular.z = self.velocidade_busca
-
-    def encontrar_faixa(self, imagem):
-        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
-        imagem_hsv = cv2.cvtColor(imagem.copy(), cv2.COLOR_BGR2HSV)
-        mascara_amarela = cv2.inRange(
-            imagem_hsv,
-            (16, 50, 50),
-            (33, 255, 255),
-        )
-        mascara_amarela = cv2.morphologyEx(
-            mascara_amarela,
-            cv2.MORPH_OPEN,
-            kernel,
-        )
-        mascara_amarela = cv2.morphologyEx(
-            mascara_amarela,
-            cv2.MORPH_CLOSE,
-            kernel,
-        )
-
-        contornos, _ = cv2.findContours(
-            mascara_amarela,
-            cv2.RETR_CCOMP,
-            cv2.CHAIN_APPROX_NONE,
-        )
-        if not contornos:
-            return None
-
-        faixa_maior = max(contornos, key=cv2.contourArea)
-        if cv2.contourArea(faixa_maior) < 800:
-            return None
-
-        momentos = cv2.moments(faixa_maior)
-        if momentos['m00'] == 0:
-            return None
-
-        return int(momentos['m10'] / momentos['m00'])
-
-    def receber_imagem(self, msg: CompressedImage):
-        imagem = self.bridge.compressed_imgmsg_to_cv2(msg, 'bgr8')
-        metade_altura = imagem.shape[0] // 2
-        base_imagem = imagem[metade_altura:]
-        self.meia_largura = base_imagem.shape[1] // 2
-        self.centro_faixa = self.encontrar_faixa(base_imagem)
-
-        if self.centro_faixa is None or self.meia_largura == 0:
-            self.erro_lateral = None
-            return
-
-        self.erro_lateral = (
-            self.centro_faixa - self.meia_largura
-        ) / self.meia_largura
-
-    def aguardar_nav2(self):
-        if not self.navegacao.servidor_pronto():
-            if not self.aviso_nav2:
-                self.get_logger().info('Aguardando o servidor de navegacao do Nav2.')
-                self.aviso_nav2 = True
-            return
-
-        self.estado = 'navegando'
-        self.get_logger().info(f'Nav2 navegando ate {self.etapa_nav}.')
-        self.navegacao.enviar(self.goal_nav, self.resultado_nav)
+    def falhar_linha(self, motivo):
+        self.seguidor.stop()
+        self.estado = 'erro'
+        self.get_logger().error(motivo)
 
     def resultado_nav(self, sucesso, status):
-        if not sucesso:
-            if status == GoalStatus.STATUS_CANCELED:
-                self.get_logger().warning('Navegacao cancelada.')
-            else:
-                self.get_logger().error(
-                    f'Nav2 nao concluiu a navegacao. Status: {status}'
-                )
-            self.estado = 'erro'
+        if sucesso and self.etapa_navegacao == 'saida':
+            self.estado = 'done'
+            self.get_logger().info('MISSAO 3 CONCLUIDA: linha, coleta e transporte ate a saida.')
             return
-
-        if self.etapa_nav == 'creeper':
-            self.get_logger().info(
-                'Cheguei perto do creeper. Iniciando a coleta com a garra.'
-            )
-            self.coleta_iniciada = False
-            self.estado = 'pegando'
-            return
-
-        self.get_logger().info(
-            'MISSAO 3 CONCLUIDA: creeper levado ate a saida.'
-        )
-        self.estado = 'done'
-
-    def controlar_coleta(self):
-        if not self.coleta_iniciada:
-            self.coleta_creeper.reset()
-            self.coleta_iniciada = True
-            return
-
-        if self.coleta_creeper.robot_state == 'done':
-            self.get_logger().info(
-                'Creeper coletado. Marque agora a saida no RViz2.'
-            )
-            self.estado = 'aguardar_saida'
-
-    def navegando(self):
-        pass
-
-    def done(self):
-        self.twist = Twist()
-
-    def erro(self):
-        self.twist = Twist()
-        self.cmd_vel_pub.publish(self.twist)
+        super().resultado_nav(sucesso, status)
 
     def control(self):
-        self.state_machine[self.estado]()
-
-        if self.estado in ('seguir_linha', 'procurar_linha'):
-            self.cmd_vel_pub.publish(self.twist)
+        if self.estado in self.estados_linha:
+            self.estados_linha[self.estado]()
+        else:
+            # Navegacao ate o creeper, coleta e saida pertencem a missao 2.
+            super().control()
 
 
 def main(args=None):
     rclpy.init(args=args)
     node = Missao3()
-
+    executor = SingleThreadedExecutor()
+    for no in (node, node.seguidor, node.pega_creeper):
+        executor.add_node(no)
     while rclpy.ok() and node.estado not in ('done', 'erro'):
-        rclpy.spin_once(node, timeout_sec=0.1)
-
-        if node.estado == 'pegando':
-            rclpy.spin_once(node.coleta_creeper, timeout_sec=0.05)
-
-    node.coleta_creeper.destroy_node()
+        executor.spin_once(timeout_sec=0.1)
+    node.seguidor.stop()
+    node.pega_creeper.encerrar()
+    executor.shutdown()
+    node.seguidor.destroy_node()
+    node.pega_creeper.destroy_node()
     node.destroy_node()
     rclpy.shutdown()
 

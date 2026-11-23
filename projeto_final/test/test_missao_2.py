@@ -1,65 +1,16 @@
 """Testes de navegacao e coleta sem iniciar DDS ou movimentar um robo."""
 
-from copy import deepcopy
 import math
-from types import SimpleNamespace
 from unittest.mock import Mock
 
 from action_msgs.msg import GoalStatus
-from cv_bridge import CvBridge
 from geometry_msgs.msg import PoseStamped
-import numpy as np
 import pytest
-from rclpy.node import Node
 from robcomp_interfaces.msg import Taginfo, TaginfoArray
 from sensor_msgs.msg import LaserScan
 
 from projeto_final import missao_2
 from projeto_final.pega_creeper import PegaCreeper
-
-
-@pytest.fixture
-def relogio(monkeypatch):
-    """Substitui a infraestrutura ROS; preserva os callbacks e mensagens reais."""
-    tempo = SimpleNamespace(segundos=0.0)
-
-    def iniciar(no, *args, **kwargs):
-        no.parametros_teste = {}
-        no.logger_teste = Mock()
-
-    def declarar(no, nome, valor):
-        no.parametros_teste[nome] = valor
-
-    def publisher(no, *args, **kwargs):
-        mensagens = []
-        return SimpleNamespace(
-            mensagens=mensagens,
-            publish=lambda msg: mensagens.append(deepcopy(msg)),
-        )
-
-    monkeypatch.setattr(Node, '__init__', iniciar)
-    monkeypatch.setattr(Node, 'declare_parameter', declarar)
-    monkeypatch.setattr(
-        Node, 'get_parameter',
-        lambda no, nome: SimpleNamespace(value=no.parametros_teste[nome]),
-    )
-    monkeypatch.setattr(Node, 'create_publisher', publisher)
-    monkeypatch.setattr(Node, 'create_subscription', lambda *args, **kwargs: Mock())
-    monkeypatch.setattr(Node, 'create_timer', lambda *args, **kwargs: Mock())
-    monkeypatch.setattr(Node, 'get_logger', lambda no: no.logger_teste)
-    monkeypatch.setattr(
-        Node, 'get_clock',
-        lambda no: SimpleNamespace(now=lambda: SimpleNamespace(
-            nanoseconds=int(tempo.segundos * 1_000_000_000),
-        )),
-    )
-    return tempo
-
-
-@pytest.fixture
-def imagem():
-    """Cria uma imagem comprimida para testar a conversao da camera."""
-    return CvBridge().cv2_to_compressed_imgmsg(np.zeros((240, 320, 3), dtype=np.uint8))
 
 
 @pytest.fixture
