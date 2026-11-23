@@ -26,6 +26,12 @@ setup(
         'console_scripts': [
             'missao1 = projeto_final.missao_1:main',
             'missao2 = projeto_final.missao_2:main',
+            'missao3 = projeto_final.missao_3:main',
+            'missao4 = projeto_final.missao_4:main',
+            'map_pose = projeto_final.map_pose:main',
+            'acao_goto = projeto_final.acao_goto:main',
+            'acao_segue_linha = projeto_final.acao_segue_linha:main',
+            'acao_pega_creeper = projeto_final.acao_pega_creeper:main',
         ],
     },
 )
