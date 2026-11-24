@@ -1,127 +1,56 @@
-from copy import deepcopy
-
-from action_msgs.msg import GoalStatus
-from geometry_msgs.msg import PoseStamped
-from nav2_msgs.action import NavigateToPose
-from rclpy.action import ActionClient
-from rclpy.node import Node
 import rclpy
-
-
-class ClienteNavegacao:
-    """Cliente Nav2 reutilizado pelas missoes seguintes."""
-
-    def __init__(self, no):
-        self.no = no
-        self.cliente = ActionClient(no, NavigateToPose, 'navigate_to_pose')
-        self.goal_handle = None
-        self.callback_final = None
-        self.estado = 'pronto'
-
-    def servidor_pronto(self):
-        return self.cliente.server_is_ready()
-
-    def enviar(self, destino: PoseStamped, callback_final):
-        objetivo = NavigateToPose.Goal()
-        objetivo.pose = deepcopy(destino)
-        objetivo.pose.header.stamp = self.no.get_clock().now().to_msg()
-
-        self.callback_final = callback_final
-        self.estado = 'enviando'
-        futuro = self.cliente.send_goal_async(objetivo)
-        futuro.add_done_callback(self.resposta_objetivo)
-
-    def resposta_objetivo(self, futuro):
-        self.goal_handle = futuro.result()
-
-        if not self.goal_handle.accepted:
-            self.estado = 'erro'
-            self.callback_final(False, None)
-            return
-
-        self.estado = 'navegando'
-        futuro_resultado = self.goal_handle.get_result_async()
-        futuro_resultado.add_done_callback(self.resultado_objetivo)
-
-    def resultado_objetivo(self, futuro):
-        status = futuro.result().status
-        sucesso = status == GoalStatus.STATUS_SUCCEEDED
-        self.estado = 'done' if sucesso else 'erro'
-        self.callback_final(sucesso, status)
+from rclpy.node import Node
+from geometry_msgs.msg import Twist, Point
+from projeto_final.goto import GoTo
 
 
 class Missao1(Node):
     def __init__(self):
         super().__init__('missao1_node')
-
-        self.destino = None
-        self.estado = 'aguardar_destino'
-        self.aviso_nav2 = False
-        self.navegacao = ClienteNavegacao(self)
-
-        self.destino_sub = self.create_subscription(
-            PoseStamped,
-            '/missao1/goal_pose',
-            self.receber_destino,
-            10,
-        )
-
+        self.goto_node = GoTo()
+        self.robot_state = 'goto'
+        self.state_machine = {'goto': self.goto, 'done': self.done}
+        self.estados_clientes = ['goto']
+        self.twist = Twist()
+        self.point = Point()
+        self.pontos = [(0.8, 0.0), (0.8, 0.6), (1.9, 0.5), (1.9, 0.0), (1.7, 0.0), (1.9, 0.0), (2.0, 0.5), (3.0, 0.5), (3.0, -0.5)]
+        self.ponto = 0
+        self.cmd_vel_pub = self.create_publisher(Twist, 'cmd_vel', 10)
         self.timer = self.create_timer(0.1, self.control)
-        self.get_logger().info(
-            'Missao 1 pronta. Localize o robo no RViz2 e marque a saida '
-            'com 2D Goal Pose em /missao1/goal_pose.'
-        )
 
-    def receber_destino(self, msg: PoseStamped):
-        if self.estado != 'aguardar_destino':
-            return
+    def goto(self):
 
-        self.destino = deepcopy(msg)
-        self.estado = 'aguardar_nav2'
-        self.get_logger().info(
-            f'Destino recebido: ({self.destino.pose.position.x:.2f}, '
-            f'{self.destino.pose.position.y:.2f}) no frame '
-            f'{self.destino.header.frame_id}.'
-        )
+        if self.goto_node.robot_state == 'done':
+            if self.ponto == len(self.pontos):
+                print("[ACAO] Finalizada.")
+                self.robot_state = 'done'
+                return
+    
+            self.point.x, self.point.y = self.pontos[self.ponto]
+            print(f'Indo para o ponto {self.ponto + 1}: ({self.point.x:.2f}, {self.point.y:.2f})')
+            self.goto_node.reset(self.point)
+            self.ponto += 1
 
-    def finalizou_navegacao(self, sucesso, status):
-        if sucesso:
-            self.get_logger().info('MISSAO 1 CONCLUIDA: robo chegou a saida.')
-            self.estado = 'done'
-            return
+        rclpy.spin_once(self.goto_node, timeout_sec=0.5)
 
-        if status == GoalStatus.STATUS_CANCELED:
-            self.get_logger().warning('Navegacao cancelada.')
-        else:
-            self.get_logger().error(f'Nav2 nao concluiu o goal. Status: {status}')
-        self.estado = 'erro'
+    def done(self):
+        self.twist = Twist()
 
-    def control(self):
-        if self.estado != 'aguardar_nav2':
-            return
-
-        if not self.navegacao.servidor_pronto():
-            if not self.aviso_nav2:
-                self.get_logger().info('Aguardando o servidor de navegacao do Nav2...')
-                self.aviso_nav2 = True
-            return
-
-        self.aviso_nav2 = False
-        self.estado = 'navegando'
-        self.get_logger().info('Enviando o destino para o Nav2.')
-        self.navegacao.enviar(self.destino, self.finalizou_navegacao)
-
+    def control(self): # Controla a máquina de estados - eh chamado pelo timer
+        print(f'Estado Atual: {self.robot_state}')
+        self.state_machine[self.robot_state]() # Chama o método do estado atual 
+        if self.robot_state not in self.estados_clientes: # Se o estado atual não é um estado "cliente de ação"
+            self.cmd_vel_pub.publish(self.twist) # Publica a velocidade
 
 def main(args=None):
-    rclpy.init(args=args)
-    node = Missao1()
+    rclpy.init(args=args) # Inicia o ROS2
+    ros_node = Missao1() # Cria o nó
 
-    while rclpy.ok() and node.estado not in ('done', 'erro'):
-        rclpy.spin_once(node, timeout_sec=0.1)
+    while not ros_node.robot_state == 'done': # Enquanto o robô não estiver parado
+        rclpy.spin_once(ros_node) # Processa os callbacks e o timer
 
-    node.destroy_node()
-    rclpy.shutdown()
-
+    ros_node.destroy_node() # Destroi o nó
+    rclpy.shutdown() # Encerra o ROS2
 
 if __name__ == '__main__':
     main()

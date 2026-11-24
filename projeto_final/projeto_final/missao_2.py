@@ -1,160 +1,170 @@
-from copy import deepcopy
-import math
-
-from action_msgs.msg import GoalStatus
-from geometry_msgs.msg import PoseStamped
-from rclpy.executors import SingleThreadedExecutor
-from rclpy.node import Node
 import rclpy
+import numpy as np
+from rclpy.node import Node
+from rclpy.qos import ReliabilityPolicy, QoSProfile
+from geometry_msgs.msg import Twist, Point
+# Importar a classe da acao do arquivo, como por exemplo
+from projeto_final.goto import GoTo
+from geometry_msgs.msg import Point
+import math
+from geometry_msgs.msg import PoseWithCovarianceStamped
+from geometry_msgs.msg import PoseWithCovariance
+from rclpy.qos import (
+    QoSProfile,
+    ReliabilityPolicy,
+    DurabilityPolicy,
+    HistoryPolicy,
+)
+import math
+from projeto_final.pega_creeper import PegaCreeper
+# Adicione aqui os imports necessários
 
-if __package__:
-    from .missao_1 import ClienteNavegacao
-    from .pega_creeper import PegaCreeper
-else:
-    from missao_1 import ClienteNavegacao
-    from pega_creeper import PegaCreeper
+class Missao2(Node): # Mude o nome da classe
+    def __init__(self):
+        super().__init__('missao2_node') # Mude o nome do nó
+        # Outra Herança que você queira fazer
+        self.goto_node = GoTo() # Cria o nó da Acao
+        self.pegacreeper_node = PegaCreeper()
 
+        self.robot_state = 'goto'
+        self.state_machine = {
+            'goto': self.goto, # Estado para GERENCIAR a ação
+            'pega': self.pega,
+            'done': self.done
+        }
 
-class Missao2(Node):
-    def __init__(self, nome_no='missao2_node', topico_destino='/missao2/goal_pose'):
-        super().__init__(nome_no)
+        self.estados_clientes = ['goto'] # Coloque aqui os estados que são "cliente de ação".
 
-        self.estado = 'aguardar_creeper'
-        self.etapa_navegacao = None
-        self.destino = None
-        self.destino_creeper = None
-        self.destino_saida = None
-        self.aviso_nav2 = False
+        # Inicialização de variáveis
+        self.twist = Twist()
+        self.point = Point()
+        self.vertices = None
+        self.lados = 0
+        self.amcl_x = None
+        self.amcl_y = None
+        self.amcl_o = None
+        self.map_x = None
+        self.map_y = None
+        self.map_o = None
+        self.pontos = [(0.8, 0.0), (0.8, 0.6), (1.9, 0.5), (1.9, 0.0),
+                       (1.7, 0.0), (1.9, 0.0), (2.0, 0.5), (3.0, 0.5),
+                        (3.0, -0.5)]
+        self.ponto = 0
+        self.pegou = False
 
-        # Reutiliza a navegacao da Missao 1 e a acao PegaCreeper do projeto.
-        self.navegacao = ClienteNavegacao(self)
-        self.pega_creeper = PegaCreeper()
+        # QoS para /acml_pose
+        amcl_qos = QoSProfile(
+        reliability=ReliabilityPolicy.RELIABLE,
+        history=HistoryPolicy.KEEP_LAST,
+        depth=10,
+        durability=DurabilityPolicy.VOLATILE,
+        )
+        
+        # QoS para /map_pose
+        map_qos = QoSProfile(
+        reliability=ReliabilityPolicy.RELIABLE,
+        history=HistoryPolicy.KEEP_LAST,
+        depth=10,
+        durability=DurabilityPolicy.VOLATILE,
+        )
+        
+        
+        # Subscribers
+        ## Coloque aqui os subscribers
+        self.amcl_subscription = self.create_subscription(
+            PoseWithCovarianceStamped,
+            '/amcl_pose',
+            self.amcl_callback,
+            amcl_qos
+        )
 
-        if topico_destino is not None:
-            self.destino_sub = self.create_subscription(
-                PoseStamped, topico_destino, self.receber_destino, 10,
+        self.map_subscription = self.create_subscription(
+            PoseWithCovariance,
+            '/map_pose',
+            self.map_callback,
+            map_qos
             )
-            self.get_logger().info(
-                f'Missao 2 pronta. Marque em {topico_destino} primeiro um ponto '
-                'perto do creeper e depois a saida. '
-                'A missao comeca apos receber os dois pontos.'
-            )
+        
+        # Publishers
+        self.cmd_vel_pub = self.create_publisher(Twist, 'cmd_vel', 10)
+        ## Coloque aqui os publishers
+
+        ## Por fim, inicialize o timer
         self.timer = self.create_timer(0.1, self.control)
 
-    def destino_valido(self, destino):
-        return (
-            destino.header.frame_id == 'map'
-            and math.isfinite(destino.pose.position.x)
-            and math.isfinite(destino.pose.position.y)
-        )
+    def yaw_from_quaternion(self, q):
+        siny_cosp = 2.0 * (q.w * q.z + q.x * q.y)
+        cosy_cosp = 1.0 - 2.0 * (q.y * q.y + q.z * q.z)
+        return math.atan2(siny_cosp, cosy_cosp)
 
-    def iniciar(self, destino_creeper, destino_saida):
-        """Inicia o trecho do labirinto com os dois destinos ja definidos."""
-        if self.estado in ('aguardar_nav2', 'navegando', 'pegando'):
-            return False
-        if not all(self.destino_valido(ponto) for ponto in (destino_creeper, destino_saida)):
-            self.get_logger().warning('Use coordenadas finitas no frame map.')
-            return False
-        self.destino_creeper = deepcopy(destino_creeper)
-        self.destino_saida = deepcopy(destino_saida)
-        self.destino = self.destino_creeper
-        self.etapa_navegacao = 'creeper'
-        self.aviso_nav2 = False
-        self.estado = 'aguardar_nav2'
-        self.get_logger().info('Destinos salvos. Iniciando a navegacao ate o creeper.')
-        return True
+    def amcl_callback(self, msg: PoseWithCovarianceStamped):
+        self.amcl_x = msg.pose.pose.position.x
+        self.amcl_y = msg.pose.pose.position.y
+        self.amcl_o = self.yaw_from_quaternion(msg.pose.pose.orientation)
 
-    def receber_destino(self, msg: PoseStamped):
-        if self.estado not in ('aguardar_creeper', 'aguardar_saida'):
-            return
-        if not self.destino_valido(msg):
-            self.get_logger().warning('Goal ignorado: use coordenadas finitas no frame map.')
-            return
+    def map_callback(self, msg: PoseWithCovariance):
+        self.map_x = msg.pose.position.x
+        self.map_y = msg.pose.position.y
+        self.map_o = self.yaw_from_quaternion(msg.pose.orientation)
 
-        if self.estado == 'aguardar_creeper':
-            self.destino_creeper = deepcopy(msg)
-            self.estado = 'aguardar_saida'
-            self.get_logger().info('Ponto perto do creeper salvo. Marque agora a saida.')
-        elif self.estado == 'aguardar_saida':
-            self.iniciar(self.destino_creeper, msg)
+    def goto(self):
+        # if self.vertices is None:
+        #     x0, y0, yaw0 = self.goto_node.x, self.goto_node.y, self.goto_node.yaw
+        #     c, s = math.cos(yaw0), math.sin(yaw0)
+        #     lado = 1.1 # Tamanho de cada lado do quadrado
+        #     coordenadas = (1, 0), (1, 1), (0, 1), (0, 0) # Coordenadas dos vértices
+        #     for a, b in coordenadas:
+        #         self.vertices = [(x0 + lado * (a * c - b * s), y0 + lado * (a * s + b * c))]
+        #     print(f'Vertices: {self.vertices}')
+        # if not self.start:
+        #     print(self.amcl_x, self.amcl_y)
+        #     self.start = True
+        #     for i in range(len(self.pontos)):
+        #         self.pontos[i] = (self.pontos[i][0] - self.amcl_x, self.pontos[i][1] - self.amcl_y)
 
-    def envia_goal(self):
-        self.estado = 'navegando'
-        self.get_logger().info(f'Usando a navegacao da Missao 1 para {self.etapa_navegacao}.')
-        self.navegacao.enviar(self.destino, self.resultado_nav)
-
-    def resultado_nav(self, sucesso, status):
-        if not sucesso:
-            if status == GoalStatus.STATUS_CANCELED:
-                self.get_logger().warning('Navegacao cancelada.')
-            else:
-                self.get_logger().error(
-                    f'Nav2 nao concluiu o goal. Status: {status}'
-                )
-            self.estado = 'erro'
-            return
-
-        if self.etapa_navegacao == 'creeper':
-            self.get_logger().info('Cheguei perto do creeper. Acionando PegaCreeper.')
-            self.pega_creeper.reset()
-            self.estado = 'pegando'
-            return
-
-        self.get_logger().info(
-            'MISSAO 2 CONCLUIDA: creeper transportado ate a saida.'
-        )
-        self.estado = 'done'
-
-    def inicia_coleta(self):
-        if self.pega_creeper.robot_state == 'erro':
-            self.get_logger().error(
-                f'Coleta interrompida: {self.pega_creeper.motivo_falha}'
-            )
-            self.estado = 'erro'
-            return
-
-        if self.pega_creeper.robot_state == 'done':
-            if not self.pega_creeper.sucesso:
-                self.get_logger().error('Coleta terminou sem concluir a sequencia da garra.')
-                self.estado = 'erro'
-                return
-            self.get_logger().info('Coleta concluida. Navegando ate a saida salva.')
-            self.destino = self.destino_saida
-            self.etapa_navegacao = 'saida'
-            self.estado = 'aguardar_nav2'
-
-    def control(self):
-        if self.estado == 'aguardar_nav2':
-            if not self.navegacao.servidor_pronto():
-                if not self.aviso_nav2:
-                    self.get_logger().info(
-                        'Aguardando o servidor de navegacao do Nav2...'
-                    )
-                    self.aviso_nav2 = True
+        if self.goto_node.robot_state == 'done':
+            # Chegou no 5º ponto → pega o creeper antes de seguir
+            if self.ponto == 5 and not self.pegou:
+                self.robot_state = 'pega'
                 return
 
-            self.aviso_nav2 = False
-            self.envia_goal()
-        elif self.estado == 'pegando':
-            self.inicia_coleta()
+            if self.ponto == len(self.pontos):
+                print("[ACAO] Finalizada.")
+                self.robot_state = 'done'
+                return
+    
+            self.point.x, self.point.y = self.pontos[self.ponto]
+            print(f'Indo para o ponto {self.ponto + 1}: ({self.point.x:.2f}, {self.point.y:.2f})')
+            self.goto_node.reset(self.point)
+            self.ponto += 1
 
+        rclpy.spin_once(self.goto_node, timeout_sec=0.5)
 
+    def pega(self):
+        self.pegacreeper_node.reset()
+        while self.pegacreeper_node.robot_state != 'done':
+            rclpy.spin_once(self.pegacreeper_node)
+        self.pegou = True
+        self.robot_state = 'goto'
+
+    def done(self):
+        self.twist = Twist()
+
+    def control(self): # Controla a máquina de estados - eh chamado pelo timer
+        print(f'Estado Atual: {self.robot_state}')
+        self.state_machine[self.robot_state]() # Chama o método do estado atual 
+        if self.robot_state not in self.estados_clientes: # Se o estado atual não é um estado "cliente de ação"
+            self.cmd_vel_pub.publish(self.twist) # Publica a velocidade
+ 
 def main(args=None):
-    rclpy.init(args=args)
-    node = Missao2()
-    executor = SingleThreadedExecutor()
-    executor.add_node(node)
-    executor.add_node(node.pega_creeper)
+    rclpy.init(args=args) # Inicia o ROS2
+    ros_node = Missao2() # Cria o nó
 
-    while rclpy.ok() and node.estado not in ('done', 'erro'):
-        executor.spin_once(timeout_sec=0.1)
+    while not ros_node.robot_state == 'done': # Enquanto o robô não estiver parado
+        rclpy.spin_once(ros_node) # Processa os callbacks e o timer
 
-    node.pega_creeper.encerrar()
-    executor.shutdown()
-    node.pega_creeper.destroy_node()
-    node.destroy_node()
-    rclpy.shutdown()
-
+    ros_node.destroy_node() # Destroi o nó
+    rclpy.shutdown() # Encerra o ROS2
 
 if __name__ == '__main__':
     main()
