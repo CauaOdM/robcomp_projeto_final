@@ -9,6 +9,8 @@ from cv_bridge import CvBridge
 from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped
 import numpy as np
 import pytest
+from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSCompatibility, QoSProfile, qos_check_compatible
 
 from projeto_final import missao_2
 from projeto_final.missao_3 import Missao3
@@ -132,12 +134,56 @@ def test_stop_e_reset_descartam_deteccao_antiga(seguidor):
 
 
 @pytest.fixture
-def criar_missao(relogio, monkeypatch):
+def criar_missao(relogio, monkeypatch, parametros_ros):
     """Cria a orquestracao real substituindo somente o transporte do Nav2."""
     navegacao = Mock()
     navegacao.servidor_pronto.return_value = True
     monkeypatch.setattr(missao_2, 'ClienteNavegacao', lambda no: navegacao)
+    parametros_ros['modo'] = 'integrada'
     return Missao3
+
+
+def test_missao3_padrao_demonstra_somente_linha(criar_missao, parametros_ros):
+    """Sem selecionar integrada, a missao 3 pede so o ponto da entrada."""
+    parametros_ros.pop('modo')
+    missao = criar_missao()
+    assert missao.modo == 'ida'
+    missao.receber_goal_rviz(goal(1))
+    localizar(missao, 0)
+    missao.control()
+    assert missao.estado == 'seguir_linha'
+    localizar(missao, 1)
+    missao.control()
+    assert missao.estado == 'done'
+    missao.navegacao.enviar.assert_not_called()
+
+
+def test_localizacao_compativel_com_amcl_da_aula_e_nav2(criar_missao, monkeypatch):
+    """Os dois publishers de pose da disciplina devem casar com o subscriber."""
+    assinar = Mock()
+    monkeypatch.setattr(Node, 'create_subscription', assinar)
+    criar_missao()
+    assinatura = next(
+        chamada.args[3] for chamada in assinar.call_args_list
+        if chamada.args[1] == '/amcl_pose'
+    )
+    for durabilidade in (DurabilityPolicy.VOLATILE, DurabilityPolicy.TRANSIENT_LOCAL):
+        publisher = QoSProfile(depth=10, durability=durabilidade)
+        compatibilidade, motivo = qos_check_compatible(publisher, assinatura)
+        assert compatibilidade != QoSCompatibility.ERROR, motivo
+
+
+def test_linha_aceita_o_mesmo_transporte_raw_da_coleta(relogio, parametros_ros):
+    """O parametro de camera deve funcionar nos dois comportamentos da missao 4."""
+    parametros_ros['imagem_comprimida'] = False
+    seguidor = SegueLinha()
+    seguidor.reset()
+    bridge = CvBridge()
+    matriz = bridge.compressed_imgmsg_to_cv2(imagem_faixa(160), 'bgr8')
+    seguidor.receber_imagem(bridge.cv2_to_imgmsg(matriz, 'bgr8'))
+    seguidor.control()
+    assert seguidor.erro_lateral == pytest.approx(0.0, abs=0.01)
+    assert seguidor.cmd_vel_pub.mensagens[-1].linear.x > 0.0
 
 
 def preparar_integrada(missao):

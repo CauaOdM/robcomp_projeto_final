@@ -17,10 +17,13 @@ else:
 
 
 class Missao3(Missao2):
-    def __init__(self):
+    def __init__(
+        self, nome_no='missao3_node', topico_destino='/missao3/goal_pose',
+        modo_padrao='ida', destinos_integrada=3,
+    ):
         # A missao 3 acrescenta a linha ao fluxo ja implementado na missao 2.
-        super().__init__(nome_no='missao3_node', topico_destino=None)
-        self.declare_parameter('modo', 'integrada')
+        super().__init__(nome_no=nome_no, topico_destino=None)
+        self.declare_parameter('modo', modo_padrao)
         self.declare_parameter('raio_parada_m', 0.30)
         self.declare_parameter('tempo_limite_trajeto_s', 180.0)
         self.modo = self.get_parameter('modo').value
@@ -36,6 +39,11 @@ class Missao3(Missao2):
 
         self.estado = 'aguardar_destinos'
         self.destinos = []
+        self.nomes_destinos = (
+            ['entrada', 'ponto perto do creeper', 'saida', 'regiao inicial'][:destinos_integrada]
+            if self.modo == 'integrada' else
+            ['entrada' if self.modo == 'ida' else 'regiao inicial']
+        )
         self.robo_x = None
         self.robo_y = None
         self.inicio_movimento_sem_pose = None
@@ -48,25 +56,20 @@ class Missao3(Missao2):
             'seguir_linha': self.seguir_linha,
         }
         self.destino_sub = self.create_subscription(
-            PoseStamped, '/missao3/goal_pose', self.receber_goal_rviz, 10,
+            PoseStamped, topico_destino, self.receber_goal_rviz, 10,
         )
-        # AMCL publica a ultima pose com TRANSIENT_LOCAL. BEST_EFFORT aceita
-        # tambem publicadores RELIABLE, sem exigir uma taxa alta de mensagens.
+        # VOLATILE aceita tanto o AMCL do Nav2 quanto o auxiliar amcl.py
+        # da disciplina, cujo publisher usa a durabilidade padrao.
         self.create_subscription(
             PoseWithCovarianceStamped, '/amcl_pose', self.receber_pose,
             QoSProfile(
                 depth=1, reliability=ReliabilityPolicy.BEST_EFFORT,
-                durability=DurabilityPolicy.TRANSIENT_LOCAL,
+                durability=DurabilityPolicy.VOLATILE,
             ),
         )
-        instrucao = (
-            'marque entrada, ponto perto do creeper e saida, nessa ordem'
-            if self.modo == 'integrada'
-            else 'marque a entrada do labirinto' if self.modo == 'ida'
-            else 'marque o ponto de parada dentro da regiao inicial'
-        )
         self.get_logger().info(
-            f'Missao 3 ({self.modo}): {instrucao} em /missao3/goal_pose. '
+            f'{nome_no}: marque {", ".join(self.nomes_destinos)}, nessa ordem, '
+            f'em {topico_destino}. '
             'O robo aguarda todos os pontos antes de partir.'
         )
 
@@ -82,17 +85,12 @@ class Missao3(Missao2):
     def receber_goal_rviz(self, msg: PoseStamped):
         if self.estado != 'aguardar_destinos':
             return
-        if (
-            msg.header.frame_id != 'map'
-            or not math.isfinite(msg.pose.position.x)
-            or not math.isfinite(msg.pose.position.y)
-        ):
+        if not self.destino_valido(msg):
             self.get_logger().warning('Goal ignorado: use coordenadas finitas no frame map.')
             return
         self.destinos.append(deepcopy(msg))
-        quantidade = 3 if self.modo == 'integrada' else 1
-        if len(self.destinos) < quantidade:
-            proximo = 'ponto perto do creeper' if len(self.destinos) == 1 else 'saida'
+        if len(self.destinos) < len(self.nomes_destinos):
+            proximo = self.nomes_destinos[len(self.destinos)]
             self.get_logger().info(f'Ponto salvo. Marque agora {proximo}.')
             return
         self.estado = 'aguardar_localizacao'
@@ -115,6 +113,20 @@ class Missao3(Missao2):
         self.get_logger().info('Seguindo a linha amarela ate o ponto marcado.')
 
     def seguir_linha(self):
+        if not self.seguir_ate(self.destinos[0]):
+            return
+        if self.modo == 'integrada':
+            self.get_logger().info('Entrada alcancada. Iniciando a missao 2 no labirinto.')
+            if not self.iniciar(self.destinos[1], self.destinos[2]):
+                self.falhar_linha('Nao foi possivel iniciar o trecho do labirinto.')
+        else:
+            self.estado = 'done'
+            self.get_logger().info(
+                f'MISSAO 3 ({self.modo}) CONCLUIDA: ponto de parada alcancado.'
+            )
+
+    def seguir_ate(self, destino, raio=None):
+        """Segue a linha ate um ponto do mapa; informa falhas sem continuar."""
         # O AMCL pode ficar sem publicar quando o robo esta parado. A espera
         # por novas poses so conta enquanto a linha comanda movimento.
         if (
@@ -122,29 +134,20 @@ class Missao3(Missao2):
             and self.agora() - self.inicio_movimento_sem_pose > 5.0
         ):
             self.falhar_linha('Localizacao AMCL sem atualizacao durante o trajeto.')
-            return
+            return False
         if self.agora() - self.inicio_linha >= self.tempo_limite_trajeto:
             self.falhar_linha('Tempo limite do trajeto de linha excedido.')
-            return
-        destino = self.destinos[0].pose.position
-        distancia = math.hypot(destino.x - self.robo_x, destino.y - self.robo_y)
-        if distancia <= self.raio_parada:
+            return False
+        ponto = destino.pose.position
+        distancia = math.hypot(ponto.x - self.robo_x, ponto.y - self.robo_y)
+        if distancia <= (self.raio_parada if raio is None else raio):
             # stop publica zero e desativa o segue-linha antes de liberar o Nav2.
             self.seguidor.stop()
-            if self.modo == 'integrada':
-                self.get_logger().info('Entrada alcancada. Iniciando a missao 2 no labirinto.')
-                if not self.iniciar(self.destinos[1], self.destinos[2]):
-                    self.falhar_linha('Nao foi possivel iniciar o trecho do labirinto.')
-            else:
-                self.estado = 'done'
-                self.get_logger().info(
-                    f'MISSAO 3 ({self.modo}) CONCLUIDA: ponto de parada alcancado.'
-                )
-            return
+            return True
         self.seguidor.control()
         if self.seguidor.robot_state == 'erro':
             self.falhar_linha(self.seguidor.motivo_falha)
-            return
+            return False
         movendo = (
             self.seguidor.twist.linear.x != 0.0
             or self.seguidor.twist.angular.z != 0.0
@@ -153,6 +156,7 @@ class Missao3(Missao2):
             self.inicio_movimento_sem_pose = None
         elif self.inicio_movimento_sem_pose is None:
             self.inicio_movimento_sem_pose = self.agora()
+        return False
 
     def falhar_linha(self, motivo):
         self.seguidor.stop()
@@ -174,9 +178,9 @@ class Missao3(Missao2):
             super().control()
 
 
-def main(args=None):
+def executar(classe, args=None):
     rclpy.init(args=args)
-    node = Missao3()
+    node = classe()
     executor = SingleThreadedExecutor()
     for no in (node, node.seguidor, node.pega_creeper):
         executor.add_node(no)
@@ -189,6 +193,10 @@ def main(args=None):
     node.pega_creeper.destroy_node()
     node.destroy_node()
     rclpy.shutdown()
+
+
+def main(args=None):
+    executar(Missao3, args=args)
 
 
 if __name__ == '__main__':

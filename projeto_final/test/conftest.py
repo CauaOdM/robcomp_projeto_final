@@ -13,7 +13,7 @@ from rclpy.node import Node
 @pytest.fixture
 def parametros_ros():
     """Permite testar parametros de partida sem iniciar um contexto ROS."""
-    return {}
+    return {'mostrar_imagem': False}
 
 
 @pytest.fixture
@@ -33,6 +33,8 @@ def relogio(monkeypatch, parametros_ros):
         return SimpleNamespace(
             mensagens=mensagens,
             publish=lambda msg: mensagens.append(deepcopy(msg)),
+            topic_name=args[1],
+            get_subscription_count=lambda: 1,
         )
 
     monkeypatch.setattr(Node, '__init__', iniciar)

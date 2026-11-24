@@ -1,4 +1,5 @@
 from copy import deepcopy
+import math
 
 from action_msgs.msg import GoalStatus
 from geometry_msgs.msg import PoseStamped
@@ -40,12 +41,19 @@ class Missao2(Node):
             )
         self.timer = self.create_timer(0.1, self.control)
 
+    def destino_valido(self, destino):
+        return (
+            destino.header.frame_id == 'map'
+            and math.isfinite(destino.pose.position.x)
+            and math.isfinite(destino.pose.position.y)
+        )
+
     def iniciar(self, destino_creeper, destino_saida):
         """Inicia o trecho do labirinto com os dois destinos ja definidos."""
         if self.estado in ('aguardar_nav2', 'navegando', 'pegando'):
             return False
-        if not destino_creeper.header.frame_id or not destino_saida.header.frame_id:
-            self.get_logger().warning('Os destinos precisam informar o frame.')
+        if not all(self.destino_valido(ponto) for ponto in (destino_creeper, destino_saida)):
+            self.get_logger().warning('Use coordenadas finitas no frame map.')
             return False
         self.destino_creeper = deepcopy(destino_creeper)
         self.destino_saida = deepcopy(destino_saida)
@@ -59,8 +67,8 @@ class Missao2(Node):
     def receber_destino(self, msg: PoseStamped):
         if self.estado not in ('aguardar_creeper', 'aguardar_saida'):
             return
-        if not msg.header.frame_id:
-            self.get_logger().warning('Goal ignorado: informe o frame, normalmente map.')
+        if not self.destino_valido(msg):
+            self.get_logger().warning('Goal ignorado: use coordenadas finitas no frame map.')
             return
 
         if self.estado == 'aguardar_creeper':

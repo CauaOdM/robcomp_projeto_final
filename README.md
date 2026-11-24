@@ -34,9 +34,22 @@ source install/setup.bash
 ros2 run projeto_final missao2 --ros-args -p use_sim_time:=true
 ```
 
-No robo real, use `-p use_sim_time:=false`. Para mostrar a camera em uma
-janela, acrescente `-p mostrar_imagem:=true` em um computador com interface
-grafica. Por padrao, a coleta funciona sem abrir janela.
+No robo real, use `-p use_sim_time:=false`. A janela `PegaCreeper` fica
+habilitada por padrao e mostra a imagem desde a inicializacao, inclusive
+enquanto aguarda os destinos e durante a navegacao. Ela desenha o centro
+da imagem, os IDs/distancias das tags visiveis e o estado da coleta.
+Execute em um terminal do computador com interface grafica. Em SSH sem
+`DISPLAY`/`WAYLAND_DISPLAY`, o programa avisa e processa as imagens sem
+abrir janela. Para desativar a janela explicitamente, use
+`-p mostrar_imagem:=false`.
+
+A missao recebe a imagem publicada pelo robo usando `CvBridge` e QoS
+`BEST_EFFORT`, conforme o capitulo de visao na ROS 2. Ela nao inicia um
+driver de camera nem abre a webcam do computador. O formato padrao e
+`CompressedImage` em `/camera/image_raw/compressed`. Se o robo publicar
+somente `sensor_msgs/msg/Image`, acrescente `-p imagem_comprimida:=false`
+para receber `/camera/image_raw`. O parametro `topico_camera` permite
+informar outro topico, mantendo o tipo selecionado por `imagem_comprimida`.
 
 No RViz2:
 
@@ -63,16 +76,35 @@ os marcadores pequenos da simulacao instalada; os totens usam IDs a partir
 de 100. Um ID configurado explicitamente tem prioridade sobre esse filtro.
 Se houver creepers com o mesmo ID, o ID sozinho nao os distingue.
 
-A coleta recebe `/camera/image_raw/compressed` e `/scan`. Sem dados atuais
+A coleta recebe a imagem configurada e `/scan`. Sem dados atuais
 da camera, das tags ou do laser, para o movimento. Perto do alvo, aceita o
 laser por ate 3 s apos perder uma tag que estava proxima e alinhada. Depois
 de abrir a garra, o avanco final dura 0,5 s e permite que a tag saia da imagem.
 Durante esse avanco, camera e laser precisam continuar ativos. Um limite
 de 90 s encerra a coleta com erro se ela nao terminar; nesse caso, a missao
-nao segue para a saida. O controlador da coleta fica inativo durante o Nav2.
+nao segue para a saida. O controlador da coleta fica inativo durante o Nav2;
+a visualizacao da camera permanece funcionando sem publicar velocidade ou
+mover a garra.
+
+Os comandos da garra seguem o capitulo de controle: mensagens
+`std_msgs/msg/Float64` em `/joint1_position_controller/command` para o
+ombro e `/joint2_position_controller/command` para a garra. Antes de
+movimentar a base na coleta, o programa aguarda assinantes nos dois
+topicos. Se algum faltar por mais de `tempo_limite_garra_s` (10 s), encerra
+com erro, sem informar que coletou o objeto. Os logs mostram cada comando
+(`baixo`, `abrir`, `fechar`, `cima`) e as transicoes de estado. Enquanto o
+programa esta aberto, tambem avisa quando faltam imagens, tags, laser ou
+assinantes dos comandos. A presenca de assinantes confirma a conexao ROS;
+nao confirma o funcionamento mecanico dos motores.
 
 Os parametros `distancia_captura_m` (0,27 m), `tempo_aproximacao_final_s`
 (0,5 s) e `tempo_limite_coleta_s` (90 s) podem ser ajustados com `-p`.
+O limite de obstaculo do laser e configuravel por `distancia_minima_laser_m`
+(0,12 m). A distancia da tag e medida a partir da camera, enquanto o laser
+mede a partir do seu proprio sensor. Calibre o ponto de captura com o
+creeper dentro do alcance da garra baixa e aberta, medindo a distancia
+publicada em `/tag_list` nessa posicao e considerando o avanco posterior.
+O tamanho curto da garra, sozinho, nao determina a distancia camera-tag.
 A velocidade de aproximacao e 0,08 m/s; o avanco final padrao percorre cerca
 de 4 cm. Esses valores precisam ser conferidos com a geometria da garra e
 a estimativa de distancia da camera do robo usado. A conclusao indica que
@@ -85,12 +117,45 @@ Para executar somente a coleta, com o robo ja perto do creeper:
 ros2 run projeto_final pega_creeper --ros-args -p use_sim_time:=true
 ```
 
+Para testar no robo real, comece pela garra isolada, com espaco para os
+movimentos do braco. Esse comando nao depende de camera, tags, laser,
+mapa ou Nav2 e publica somente velocidade zero para a base:
+
+```bash
+ros2 run projeto_final teste_garra --ros-args -p use_sim_time:=false
+```
+
+O teste espera a descoberta dos controladores e executa baixar, abrir,
+fechar e levantar. Se informar falta de controlador, confira os drivers
+do robo e os assinantes, sem iniciar outra missao em paralelo:
+
+```bash
+ros2 topic info /joint1_position_controller/command --verbose
+ros2 topic info /joint2_position_controller/command --verbose
+```
+
+Depois, teste a aproximacao e coleta em uma area livre. Troque `11` pelo
+ID observado no creeper:
+
+```bash
+ros2 run projeto_final pega_creeper --ros-args -p use_sim_time:=false -p id_tag:=11
+```
+
+Com imagem, aproximacao e garra verificadas, execute a missao completa
+com mapa, AMCL e Nav2 preparados e marque os dois destinos no RViz2:
+
+```bash
+ros2 run projeto_final missao2 --ros-args -p use_sim_time:=false -p id_tag:=11
+```
+
 O ZIP foi consultado como referencia para separar navegacao e coleta e para
 a sequencia da garra. A implementacao mantem as classes e a navegacao deste
 projeto, sem `try/except`, e usa a distancia da propria tag em vez da
 calibracao de cor do ZIP. Material consultado:
 
 - [AprilTags e estrutura de TaginfoArray](https://insper.github.io/robotica-computacional/modulos/06-visao-p3/atividades/3-reconhecimento-marcadores/).
+- [Recepcao de Image/CompressedImage com CvBridge e QoS](https://insper.github.io/robotica-computacional/modulos/06-visao-p3/atividades/1-image_subscriber/).
+- [Exibicao com imshow e waitKey](https://insper.github.io/robotica-computacional/modulos/04-visao-p1/atividades/1-leitura_e_webcam/).
 - [Garra e parada antes dos comandos bloqueantes](https://insper.github.io/robotica-computacional/modulos/07-controle/atividades/3-garra/).
 - [Maquina de estados](https://insper.github.io/robotica-computacional/modulos/03-laser-e-robo/atividades/1-maquina-de-estados/).
 
@@ -102,108 +167,126 @@ cd ~/colcon_ws/src/robcomp_projeto_final/projeto_final
 python3 -m pytest test/test_missao_2.py -q
 ```
 
-## Missao 3: linha amarela e encadeamento das missoes
+## Localizacao e mapa para as missoes 2, 3 e 4
 
-O arquivo `segue_linha.py` concentra a visao e o controle da faixa amarela.
-A classe `Missao3` estende `Missao2`: acrescenta o trecho de linha ate a
-entrada e depois chama `iniciar(destino_creeper, destino_saida)` da missao 2.
-Assim, a navegacao continua usando `ClienteNavegacao` da missao 1 e a coleta
-continua usando `PegaCreeper`. Execute apenas `missao3` para esse percurso;
-ela instancia os comportamentos necessarios.
-
-O modo padrao, `integrada`, executa o percurso solicitado:
-
-```text
-regiao inicial -> linha amarela -> entrada do labirinto
-               -> Nav2 ate o creeper -> coleta -> Nav2 ate a saida
-```
-
-Com o mapa, o AMCL e o Nav2 preparados, compile e execute:
+Essas missoes usam um labirinto conhecido. Prepare e salve o mapa conforme
+a aula de SLAM; depois encerre Cartographer e teleoperacao, mantenha os
+sensores do robo ligados e inicie o Nav2 com o mapa salvo:
 
 ```bash
-cd ~/colcon_ws
-colcon build --packages-select projeto_final --symlink-install
-source install/setup.bash
-ros2 run projeto_final missao3 --ros-args -p use_sim_time:=true
+ros2 launch turtlebot3_navigation2 navigation2.launch.py use_sim_time:=false \
+  map:=$HOME/colcon_ws/src/robcomp_projeto_final/mapas/map.yaml
 ```
 
-No robo real, use `-p use_sim_time:=false`. Os parametros de coleta da
-missao 2, como `id_tag`, continuam disponiveis. Para abrir as janelas de
-camera da linha e da coleta, acrescente `-p mostrar_imagem:=true`.
+Depois de iniciar o no da missao escolhida, localize o robo com
+**2D Pose Estimate** no RViz2, antes de marcar o ultimo destino. Assim o
+subscriber recebe uma nova pose mesmo com o robo parado. O AMCL do Nav2 ja publica
+`/amcl_pose`; use esse topico diretamente. O arquivo didatico `amcl.py`
+combina `/odom` e `/tf` para ler a pose no mapa, sem implementar o algoritmo
+AMCL. Nao o execute publicando no mesmo topico do AMCL do Nav2. Se a
+infraestrutura exigir esse auxiliar, remapeie sua saida para `/map_pose`
+e acrescente `-r /amcl_pose:=/map_pose` ao comando da missao. O subscriber
+usa `VOLATILE`, compativel com ambos os publishers.
 
-Prepare o robo sobre a linha de ida, orientado no sentido da entrada, e
-localize-o com **2D Pose Estimate**. Na ferramenta **2D Goal Pose** do RViz2,
-configure o topico `/missao3/goal_pose`, com frame global `map`. Marque antes
-da partida, nessa ordem:
+Os comandos abaixo usam o robo real. Na simulacao, troque para
+`use_sim_time:=true` em todos os nos. Execute uma missao por vez.
 
-1. Um ponto na entrada do labirinto, sobre o trajeto da linha.
-2. Um ponto livre perto do creeper, com a seta apontando para ele.
-3. A saida do labirinto.
+## Missao 3: seguir as linhas
 
-O robo aguarda os tres pontos e uma pose em `/amcl_pose` antes de comecar.
-Ao ficar a ate 0,30 m do ponto da entrada, publica a parada do segue-linha
-e inicia a missao 2 com os dois destinos restantes. Nao pede novos cliques
-durante o percurso. Na saida, para mantendo o creeper erguido.
-
-O trecho do enunciado da missao 3 avalia tambem a linha de volta, da saida
-ate a regiao inicial. Os modos abaixo permitem demonstrar separadamente
-os dois trechos de linha:
-
-| Modo | Comando adicional | Ponto a marcar em `/missao3/goal_pose` | Execucao |
-| --- | --- | --- | --- |
-| `ida` | `-p modo:=ida` | Entrada do labirinto | Segue a linha da regiao inicial ate a entrada e para. |
-| `volta` | `-p modo:=volta` | Ponto dentro da regiao inicial | Partindo da saida, segue a linha de volta e para dentro da regiao. |
-
-Por exemplo:
+O modo padrao e `ida`: partindo da regiao inicial, segue a linha ate a
+entrada e para. O modo `volta` permite a outra demonstracao prevista no
+enunciado: partindo da saida, segue a linha e para na regiao inicial.
 
 ```bash
-ros2 run projeto_final missao3 --ros-args -p use_sim_time:=true -p modo:=volta
+ros2 run projeto_final missao3 --ros-args -p use_sim_time:=false
+ros2 run projeto_final missao3 --ros-args -p use_sim_time:=false -p modo:=volta
 ```
 
-No modo `volta`, prepare o robo na saida, sobre a linha e apontando no
-sentido da regiao inicial. Marque um ponto suficientemente dentro dessa
-regiao, considerando o raio de parada de 0,30 m. Nos modos `ida` e `volta`,
-nao ha navegacao para o creeper nem comandos de coleta.
+Escolha um dos comandos. Prepare o robo sobre a linha, apontando no sentido
+do percurso. Configure **2D Goal Pose** para `/missao3/goal_pose`, no frame
+`map`, e marque um unico ponto: a entrada no modo `ida`, ou um ponto dentro
+da regiao inicial no modo `volta`. O robo aguarda esse ponto e a localizacao
+antes de partir. Nesses modos, nao ha navegacao ao creeper nem coleta.
 
-O segue-linha usa a metade inferior da imagem, mascara HSV amarela,
-morfologia, centroide do maior contorno e erro horizontal normalizado,
-com controle proporcional. O ZIP foi referencia para essa divisao e para
-a busca da faixa. Quando perde a linha, procura girando no lugar para o
-lado da ultima deteccao. Sem imagens atuais, publica velocidade zero.
-Uma busca sem sucesso por 20 s encerra o comportamento com erro.
+O modo opcional `-p modo:=integrada` mantem o trecho linha de ida + missao 2.
+Nele, marque antes da partida tres pontos: entrada, ponto perto do creeper
+e saida. Esse modo termina na saida com o creeper erguido. A expedicao com
+volta e entrega e executada por `missao4`.
 
-Parametros para ajuste no robo:
+`SegueLinha` usa a metade inferior da imagem, mascara HSV amarela,
+morfologia e centroide do maior contorno. O giro e proporcional ao erro
+horizontal normalizado; a velocidade diminui nas curvas. Quando perde a
+faixa, procura girando no lugar para o lado da ultima deteccao. Sem imagens
+atuais, publica velocidade zero. O transporte de imagem segue os mesmos
+parametros `imagem_comprimida` e `topico_camera` usados pela coleta.
 
-- `velocidade_linha`: 0,18 m/s, com reducao nas curvas.
-- `ganho_linha`: -0,8; o giro e limitado a 0,5 rad/s em modulo.
+Parametros principais:
+
+- `velocidade_linha`: 0,18 m/s.
+- `ganho_linha`: -0,8, com giro limitado a 0,5 rad/s em modulo.
 - `tempo_limite_sem_linha_s`: 20 s.
 - `raio_parada_m`: 0,30 m.
-- `tempo_limite_trajeto_s`: 180 s para o trecho de linha.
+- `tempo_limite_trajeto_s`: 180 s por trecho de linha.
 
-A parada depende da localizacao no mapa, nao do desaparecimento da faixa.
-Durante o movimento, a missao interrompe o trecho se o AMCL ficar mais
-de 5 s sem atualizar. Uma falha da linha, do Nav2 ou da coleta impede a
-continuacao automatica para a etapa seguinte.
+A chegada depende da pose no mapa. Escolha os pontos sobre o trajeto da
+linha e suficientemente dentro da regiao desejada, considerando o raio
+de parada e o tamanho do robo. Durante o movimento da linha, mais de 5 s
+sem atualizacao de pose encerra a missao com erro. Uma falha da linha,
+do Nav2 ou da coleta impede a continuacao para a etapa seguinte.
 
-Para testar somente o controlador, sem parada por ponto do mapa:
+## Missao 4: expedicao conhecida
+
+`Missao4` reutiliza a missao 3 para as linhas e a missao 2 para navegacao
+e coleta. Execute apenas este comando, com o robo na regiao inicial, sobre
+a linha de ida e apontando para a entrada:
 
 ```bash
-ros2 run projeto_final segue_linha --ros-args -p use_sim_time:=true
+ros2 run projeto_final missao4 --ros-args -p use_sim_time:=false -p id_tag:=11
 ```
 
-O programa independente segue enquanto encontra a linha; a missao e quem
-determina onde terminar o trajeto. Os ganhos, a mascara e as distancias
-precisam ser conferidos na pista e com a camera usadas na demonstracao.
+Substitua `11` pelo ID do creeper. Configure **2D Goal Pose** para
+`/missao4/goal_pose`, no frame `map`. Marque os quatro pontos antes da
+partida, nesta ordem:
 
-Referencias da disciplina:
+1. Entrada do labirinto, sobre a linha de ida.
+2. Ponto livre perto do creeper, com a seta apontando para ele.
+3. Saida, sobre o inicio da linha de volta, com a seta no sentido da regiao inicial.
+4. Ponto de entrega sobre a linha, dentro da regiao inicial.
 
-- [Segue-linha e controle proporcional](https://insper.github.io/robotica-computacional/modulos/07-controle/atividades/2-segue-linha/).
-- [Enunciado das missoes](https://insper.github.io/robotica-computacional/projeto/enunciado/).
-- [Publicacao de pose do AMCL no Nav2 Humble](https://api.nav2.org/nav2-humble/html/amcl__node_8cpp_source.html).
+O quarto ponto libera a partida assim que houver localizacao. O percurso
+segue sem novos cliques, reposicionamento ou reinicializacao de nos:
 
-Para verificar os testes de linha, encadeamento e regressao da coleta:
+```text
+regiao inicial -> linha de ida -> Nav2 ate o creeper -> coleta
+              -> Nav2 ate a saida -> linha de volta -> entrega
+```
+
+Na entrega, o robo para, abaixa o ombro, abre a garra, recua e fecha a garra,
+mantendo o ombro baixo. O recuo padrao e de 1,5 s a 0,1 m/s, cerca de 15 cm.
+Seu tempo e configuravel por `tempo_recuo_s`. A volta termina a ate metade
+de `raio_parada_m` do ponto de entrega; o recuo nominal deve caber na outra
+metade. Escolha o ponto de modo que esse circulo, incluindo o tamanho do
+robo e o creeper solto, caiba dentro da regiao inicial. Confira no robo
+o deslocamento real e o espaco de recuo. A sequencia nao possui sensor
+para confirmar que o objeto foi solto.
+
+O mixin `Garra` e o ciclo `reset`/controle/`stop` seguem os arquivos da
+disciplina. A velocidade zero e publicada antes dos comandos bloqueantes
+da garra. A navegacao pelo Nav2 segue a aula de SLAM; o GoTo direto por
+odometria da APS 8 nao inclui o planejamento necessario para atravessar
+as paredes do labirinto.
+
+Referencias:
+
+- [Enunciado e condicoes de entrega](https://insper.github.io/robotica-computacional/projeto/enunciado/).
+- [Controle proporcional](https://insper.github.io/robotica-computacional/modulos/07-controle/atividades/1-controle-proporcional/).
+- [Garra](https://insper.github.io/robotica-computacional/modulos/07-controle/atividades/3-garra/).
+- [GoTo](https://insper.github.io/robotica-computacional/modulos/08-slam/atividades/1-goto/).
+- [SLAM, Nav2 e auxiliar de pose](https://insper.github.io/robotica-computacional/modulos/08-slam/atividades/2-slam/).
+
+Para verificar coleta, linha e expedicao sem movimentar o robo:
 
 ```bash
 cd ~/colcon_ws/src/robcomp_projeto_final/projeto_final
-python3 -m pytest test -q
+python3 -B -m pytest -p no:cacheprovider test -q
 ```

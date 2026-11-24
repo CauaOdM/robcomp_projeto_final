@@ -1,6 +1,7 @@
 """Controle da faixa amarela, reutilizavel pelas missoes do projeto."""
 
 import math
+import os
 
 import cv2
 from cv_bridge import CvBridge
@@ -8,7 +9,7 @@ from geometry_msgs.msg import Twist
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy
-from sensor_msgs.msg import CompressedImage
+from sensor_msgs.msg import CompressedImage, Image
 
 
 class SegueLinha(Node):
@@ -18,10 +19,22 @@ class SegueLinha(Node):
         self.declare_parameter('ganho_linha', -0.8)
         self.declare_parameter('tempo_limite_sem_linha_s', 20.0)
         self.declare_parameter('mostrar_imagem', False)
+        self.declare_parameter('imagem_comprimida', True)
+        self.declare_parameter('topico_camera', '')
         self.velocidade = self.get_parameter('velocidade_linha').value
         self.kp = self.get_parameter('ganho_linha').value
         self.tempo_limite = self.get_parameter('tempo_limite_sem_linha_s').value
         self.mostrar_imagem = self.get_parameter('mostrar_imagem').value
+        self.imagem_comprimida = self.get_parameter('imagem_comprimida').value
+        self.topico_camera = self.get_parameter('topico_camera').value or (
+            '/camera/image_raw/compressed' if self.imagem_comprimida
+            else '/camera/image_raw'
+        )
+        if self.mostrar_imagem and not (
+            os.environ.get('DISPLAY') or os.environ.get('WAYLAND_DISPLAY')
+        ):
+            self.get_logger().warning('Sem interface grafica: janela do segue-linha desativada.')
+            self.mostrar_imagem = False
         if (
             not math.isfinite(self.velocidade) or self.velocidade <= 0.0
             or not math.isfinite(self.kp) or self.kp >= 0.0
@@ -50,7 +63,7 @@ class SegueLinha(Node):
 
         self.cmd_vel_pub = self.create_publisher(Twist, 'cmd_vel', 10)
         self.create_subscription(
-            CompressedImage, '/camera/image_raw/compressed',
+            CompressedImage if self.imagem_comprimida else Image, self.topico_camera,
             self.receber_imagem,
             QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT),
         )
@@ -98,10 +111,13 @@ class SegueLinha(Node):
             return None
         return momentos['m10'] / momentos['m00']
 
-    def receber_imagem(self, msg: CompressedImage):
+    def receber_imagem(self, msg):
         if self.robot_state in ('done', 'erro') or not msg.data:
             return
-        imagem = self.bridge.compressed_imgmsg_to_cv2(msg, 'bgr8')
+        imagem = (
+            self.bridge.compressed_imgmsg_to_cv2(msg, 'bgr8')
+            if self.imagem_comprimida else self.bridge.imgmsg_to_cv2(msg, 'bgr8')
+        )
         base = imagem[imagem.shape[0] // 2:]
         meia_largura = base.shape[1] / 2.0
         self.instante_imagem = self.agora()

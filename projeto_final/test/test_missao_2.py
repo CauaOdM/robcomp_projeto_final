@@ -4,7 +4,10 @@ import math
 from unittest.mock import Mock
 
 from action_msgs.msg import GoalStatus
+import cv2
+from cv_bridge import CvBridge
 from geometry_msgs.msg import PoseStamped
+import numpy as np
 import pytest
 from robcomp_interfaces.msg import Taginfo, TaginfoArray
 from sensor_msgs.msg import LaserScan
@@ -61,6 +64,121 @@ def test_inativa_nao_publica_velocidade(relogio):
     no = PegaCreeper()
     no.control()
     assert no.cmd_vel_pub.mensagens == []
+
+
+def test_camera_aparece_antes_dos_goals_sem_mover_base(
+    relogio, parametros_ros, monkeypatch, imagem,
+):
+    """A janela recebe imagens mesmo com a coleta inativa durante o Nav2."""
+    parametros_ros.pop('mostrar_imagem')
+    monkeypatch.setenv('DISPLAY', ':99')
+    mostrar = Mock()
+    monkeypatch.setattr(cv2, 'imshow', mostrar)
+    monkeypatch.setattr(cv2, 'waitKey', Mock())
+    no = PegaCreeper()
+    mensagem = TaginfoArray()
+    mensagem.tags = [tag()]
+    no.receber_tags(mensagem)
+    no.receber_imagem(imagem)
+    no.control()
+    mostrar.assert_called_once()
+    assert no.janela_aberta
+    assert no.instante_imagem == 0.0
+    assert no.tags_visiveis[0].id == 11
+    assert no.cmd_vel_pub.mensagens == []
+    assert no.ombro_pub.mensagens == []
+    assert no.garra_pub.mensagens == []
+
+
+def test_camera_aceita_image_sem_compressao(relogio, parametros_ros):
+    """O transporte raw usa imgmsg_to_cv2 e preserva a resolucao recebida."""
+    parametros_ros['imagem_comprimida'] = False
+    no = PegaCreeper()
+    mensagem = CvBridge().cv2_to_imgmsg(np.zeros((480, 640, 3), dtype=np.uint8), 'bgr8')
+    no.receber_imagem(mensagem)
+    assert no.topico_camera == '/camera/image_raw'
+    assert no.centro_imagem == 320.0
+    assert no.altura_imagem == 480
+    assert no.cmd_vel_pub.mensagens == []
+
+
+def test_sem_interface_grafica_informa_janela_desativada(
+    relogio, parametros_ros, monkeypatch, imagem,
+):
+    """Uma sessao SSH pode processar imagens sem tentar abrir uma janela."""
+    parametros_ros['mostrar_imagem'] = True
+    monkeypatch.delenv('DISPLAY', raising=False)
+    monkeypatch.delenv('WAYLAND_DISPLAY', raising=False)
+    mostrar = Mock()
+    monkeypatch.setattr(cv2, 'imshow', mostrar)
+    no = PegaCreeper()
+    no.receber_imagem(imagem)
+    assert not no.mostrar_imagem
+    assert no.instante_imagem == 0.0
+    mostrar.assert_not_called()
+    assert 'Sem DISPLAY' in no.logger_teste.warning.call_args.args[0]
+
+
+@pytest.mark.parametrize('atuador', ['ombro_pub', 'garra_pub'])
+def test_sem_controlador_da_garra_nao_avanca_nem_informa_sucesso(
+    coleta, imagem, relogio, atuador,
+):
+    """Publicar sem destinatario nao pode contar como um movimento da garra."""
+    getattr(coleta, atuador).get_subscription_count = lambda: 0
+    sensores(coleta, imagem, [tag()])
+    coleta.control()
+    assert coleta.cmd_vel_pub.mensagens[-1].linear.x == 0.0
+    assert coleta.cmd_vel_pub.mensagens[-1].angular.z == 0.0
+    assert coleta.comandos_teste == []
+    relogio.segundos = 10.1
+    coleta.control()
+    assert coleta.robot_state == 'erro'
+    assert not coleta.sucesso
+    assert 'sem controlador assinante' in coleta.motivo_falha
+
+
+def test_retomada_apos_descoberta_dos_controladores(coleta, imagem):
+    """A descoberta DDS pode terminar depois da inicializacao do programa."""
+    coleta.garra_pub.get_subscription_count = lambda: 0
+    sensores(coleta, imagem, [tag()])
+    coleta.control()
+    assert coleta.inicio_espera_garra == 0.0
+    coleta.garra_pub.get_subscription_count = lambda: 1
+    coleta.control()
+    coleta.control()
+    assert coleta.inicio_espera_garra is None
+    assert coleta.cmd_vel_pub.mensagens[-1].linear.x > 0.0
+
+
+def test_teste_garra_publica_comandos_reais_sem_sensores_ou_avanco(relogio, monkeypatch):
+    """O teste isolado exercita o mixin da disciplina com mensagens Float64."""
+    monkeypatch.setattr('robcomp_util.garra.time.sleep', lambda segundos: None)
+    no = PegaCreeper(teste_garra=True)
+    no.reset()
+    for _ in range(5):
+        no.control()
+    assert no.robot_state == 'done'
+    assert no.sucesso
+    assert [msg.data for msg in no.ombro_pub.mensagens] == [-1.0, 1.5]
+    assert [msg.data for msg in no.garra_pub.mensagens] == [-1.0, 0.0]
+    assert no.cmd_vel_pub.mensagens
+    assert all(
+        msg.linear.x == 0.0 and msg.angular.z == 0.0
+        for msg in no.cmd_vel_pub.mensagens
+    )
+
+
+def test_perda_do_controlador_no_avanco_final_interrompe(coleta, imagem):
+    """Se a garra desconectar, a coleta para a base antes de tentar fechar."""
+    sensores(coleta, imagem, [tag(distancia=0.25)])
+    for _ in range(4):
+        coleta.control()
+    assert coleta.robot_state == 'aproximar_final'
+    coleta.garra_pub.get_subscription_count = lambda: 0
+    sensores(coleta, imagem, [], frontal=0.25)
+    coleta.control()
+    assert coleta.cmd_vel_pub.mensagens[-1].linear.x == 0.0
+    assert coleta.comandos_teste == ['baixo', 'abrir']
 
 
 def test_aguarda_sensores_e_encerra_por_tempo(coleta, relogio):
@@ -273,6 +391,23 @@ def destino(x):
     pose.pose.position.x = x
     pose.pose.orientation.w = 1.0
     return pose
+
+
+@pytest.mark.parametrize('campo', ['frame', 'x', 'y'])
+def test_destino_invalido_nao_inicia_navegacao(missao, campo):
+    """Coordenadas fora do mapa ou nao finitas nao liberam a missao."""
+    mensagem = destino(1.0)
+    if campo == 'frame':
+        mensagem.header.frame_id = 'odom'
+    else:
+        setattr(mensagem.pose.position, campo, math.nan)
+    missao.receber_destino(mensagem)
+    assert missao.estado == 'aguardar_creeper'
+    missao.receber_destino(destino(1.0))
+    missao.receber_destino(mensagem)
+    missao.control()
+    assert missao.estado == 'aguardar_saida'
+    missao.navegacao.enviar.assert_not_called()
 
 
 def test_missao_salva_dois_goals_e_transporta_automaticamente(missao):
