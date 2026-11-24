@@ -1,5 +1,6 @@
 from copy import deepcopy
 
+from action_msgs.msg import GoalStatus
 import cv2
 from cv_bridge import CvBridge
 from geometry_msgs.msg import PoseStamped, Twist
@@ -19,6 +20,7 @@ from sensor_msgs.msg import CompressedImage
 class Missao2(Node, Garra, Laser):
     def __init__(self):
         Node.__init__(self, "missao2_node")
+        self.front = []
         Garra.__init__(self)
         Laser.__init__(self)
 
@@ -33,7 +35,7 @@ class Missao2(Node, Garra, Laser):
         self.x = self.y = None
         self.x_ref = self.y_ref = None
 
-        self.estado = "aguardar_poses"
+        self.estado = "aguardar_creeper"
         self.proximo_estado = None
 
         qos = QoSProfile(
@@ -68,20 +70,26 @@ class Missao2(Node, Garra, Laser):
         self.timer = self.create_timer(0.1, self.control)
         self.get_logger().info(
             "Missao 2 pronta. No RViz (2D Goal Pose em /missao2/goal_pose): "
-            "1o clique = creeper, 2o clique = saida."
+            "marque primeiro a pose do creeper."
         )
 
     def receber_pose(self, msg):
-        if self.estado != "aguardar_poses":
-            return
-
         if self.pose_creeper is None:
             self.pose_creeper = deepcopy(msg)
-            self.get_logger().info("1/2 Pose do creeper recebida. Marque agora a saida.")
+            self.get_logger().info(
+                "Pose do creeper recebida! Saindo da entrada ate o creeper..."
+            )
+            if self.estado == "aguardar_creeper":
+                self.estado = "ir_creeper"
         elif self.pose_saida is None:
             self.pose_saida = deepcopy(msg)
-            self.get_logger().info("2/2 Pose da saida recebida. Iniciando Missao 2!")
-            self.estado = "ir_creeper"
+            if self.estado == "aguardar_saida":
+                self.get_logger().info("Pose da saida recebida! Indo para a saida...")
+                self.estado = "ir_saida"
+            else:
+                self.get_logger().info(
+                    "Pose da saida salva! O robo ira para a saida apos pegar o creeper."
+                )
 
     def odom_callback(self, msg):
         posicao = msg.pose.pose.position
@@ -103,11 +111,36 @@ class Missao2(Node, Garra, Laser):
 
     def resposta_nav(self, future):
         goal_handle = future.result()
+        if not goal_handle.accepted:
+            self.get_logger().error("Nav2 rejeitou o destino. Marque a pose novamente no RViz.")
+            self.tratar_falha_nav()
+            return
+
+        self.get_logger().info("Destino aceito pelo Nav2.")
         result_future = goal_handle.get_result_async()
         result_future.add_done_callback(self.resultado_nav)
 
-    def resultado_nav(self, _future):
+    def resultado_nav(self, future):
+        resultado = future.result()
+        if resultado.status != GoalStatus.STATUS_SUCCEEDED:
+            self.get_logger().error(
+                f"Navegacao terminou sem sucesso (status: {resultado.status}). "
+                "Marque a pose novamente no RViz."
+            )
+            self.tratar_falha_nav()
+            return
+
+        if self.proximo_estado == "done":
+            self.get_logger().info("MISSAO 2 CONCLUIDA!")
         self.estado = self.proximo_estado
+
+    def tratar_falha_nav(self):
+        if self.proximo_estado == "centralizar":
+            self.pose_creeper = None
+            self.estado = "aguardar_creeper"
+        else:
+            self.pose_saida = None
+            self.estado = "aguardar_saida"
 
     def segmenta_creepers(self, imagem):
         hsv = cv2.cvtColor(imagem, cv2.COLOR_BGR2HSV)
@@ -145,6 +178,8 @@ class Missao2(Node, Garra, Laser):
                     continue
 
                 m = cv2.moments(contorno)
+                if m["m00"] == 0:
+                    continue
                 centro = (
                     int(m["m10"] / m["m00"]),
                     int(m["m01"] / m["m00"]),
@@ -185,17 +220,31 @@ class Missao2(Node, Garra, Laser):
         self.cmd_pub.publish(Twist())
 
     def deslocar(self, distancia, velocidade, proximo_estado):
+        if self.x is None or self.y is None or self.x_ref is None or self.y_ref is None:
+            self.parar()
+            return
+
         percorrido = np.hypot(self.x - self.x_ref, self.y - self.y_ref)
         if percorrido >= distancia:
             self.parar()
             self.estado = proximo_estado
+            if proximo_estado == "aguardar_saida" and self.pose_saida is None:
+                self.get_logger().info(
+                    "Creeper capturado! Marque agora a pose da saida no RViz "
+                    "(2D Goal Pose em /missao2/goal_pose)."
+                )
         else:
             twist = Twist()
             twist.linear.x = velocidade
             self.cmd_pub.publish(twist)
 
     def control(self):
-        if self.estado in ("aguardar_poses", "navegando", "done"):
+        if self.estado in ("aguardar_creeper", "navegando", "done"):
+            return
+
+        if self.estado == "aguardar_saida":
+            if self.pose_saida is not None:
+                self.estado = "ir_saida"
             return
 
         if self.estado == "ir_creeper":
@@ -225,15 +274,20 @@ class Missao2(Node, Garra, Laser):
             return
 
         if self.estado == "recuar":
-            self.deslocar(0.15, -0.04, "ir_saida")
+            self.deslocar(0.15, -0.04, "aguardar_saida")
             return
 
         if self.estado == "ir_saida":
             self.enviar_meta(self.pose_saida, "done")
             return
 
-        if self.alvo is None:
-            self.parar()
+        if self.alvo is None or self.largura == 0:
+            if self.estado == "centralizar":
+                twist = Twist()
+                twist.angular.z = 0.25
+                self.cmd_pub.publish(twist)
+            else:
+                self.parar()
             return
 
         centro = self.largura / 2
@@ -248,7 +302,7 @@ class Missao2(Node, Garra, Laser):
                 self.estado = "preparar"
                 return
 
-            if min(self.front) <= 0.40:
+            if self.front and min(self.front) <= 0.40:
                 self.parar()
                 self.x_ref = self.x
                 self.y_ref = self.y
