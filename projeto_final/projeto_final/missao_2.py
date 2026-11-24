@@ -15,6 +15,17 @@ from rclpy.signals import SignalHandlerOptions
 from robcomp_util.garra import Garra
 from robcomp_util.laser import Laser
 from sensor_msgs.msg import CompressedImage
+from robcomp_interfaces.msg import TaginfoArray
+
+
+FAIXAS_HSV = {
+    "red": [((0, 165, 120), (15, 255, 255)), ((165, 130, 100), (179, 255, 255))],
+    "green": [((45, 45, 70), (92, 255, 255))],
+    "blue": [((98, 115, 90), (122, 255, 255))],
+}
+AREA_MINIMA_REL = 0.015
+MAX_DIST_H_REL = 0.2
+TIMEOUT_TAGS = 1.0
 
 
 class Missao2(Node, Garra, Laser):
@@ -26,6 +37,8 @@ class Missao2(Node, Garra, Laser):
 
         self.bridge = CvBridge()
         self.kernel = np.ones((9, 9), np.uint8)
+        self.tags = []
+        self.tags_time = None
 
         self.pose_creeper = None
         self.pose_saida = None
@@ -57,6 +70,13 @@ class Missao2(Node, Garra, Laser):
             CompressedImage,
             "/camera/image_raw/compressed",
             self.image_callback,
+            qos,
+        )
+
+        self.tag_sub = self.create_subscription(
+            TaginfoArray,
+            "/tag_list",
+            self.tag_callback,
             qos,
         )
 
@@ -95,6 +115,16 @@ class Missao2(Node, Garra, Laser):
         posicao = msg.pose.pose.position
         self.x = posicao.x
         self.y = posicao.y
+
+    def tag_callback(self, msg):
+        self.tags = list(msg.tags)
+        self.tags_time = self.get_clock().now()
+
+    def tags_atuais(self):
+        if self.tags_time is None:
+            return []
+        idade = (self.get_clock().now() - self.tags_time).nanoseconds * 1e-9
+        return self.tags if idade <= TIMEOUT_TAGS else []
 
     def enviar_meta(self, pose_destino, proximo_estado):
         self.nav_client.wait_for_server()
@@ -144,17 +174,10 @@ class Missao2(Node, Garra, Laser):
 
     def segmenta_creepers(self, imagem):
         hsv = cv2.cvtColor(imagem, cv2.COLOR_BGR2HSV)
-        area_minima = 0.01 * imagem.shape[0] * imagem.shape[1]
+        area_minima = AREA_MINIMA_REL * imagem.shape[0] * imagem.shape[1]
         creepers = []
 
-        for cor, faixas in {
-            "red": [
-                ((0, 165, 120), (3, 255, 255)),
-                ((162, 130, 100), (179, 255, 255)),
-            ],
-            "green": [((45, 45, 40), (92, 255, 255))],
-            "blue": [((98, 60, 40), (122, 255, 255))],
-        }.items():
+        for cor, faixas in FAIXAS_HSV.items():
             mascara = np.zeros(hsv.shape[:2], dtype=np.uint8)
             for baixo, alto in faixas:
                 mascara |= cv2.inRange(
@@ -193,12 +216,38 @@ class Missao2(Node, Garra, Laser):
 
         return creepers
 
+    def combina_tags_creepers(self, tags, creepers):
+        combinacoes = {}
+        for tag in tags:
+            centro_tag = (int(tag.center.x), int(tag.center.y))
+            candidatos = [c for c in creepers if c["center"][1] > centro_tag[1]]
+            if not candidatos:
+                continue
+
+            creeper = min(candidatos, key=lambda c: abs(c["center"][0] - centro_tag[0]))
+            distancia_horizontal = abs(creeper["center"][0] - centro_tag[0])
+            if distancia_horizontal > MAX_DIST_H_REL * self.largura:
+                continue
+
+            chave = (tag.id, creeper["center"])
+            if chave not in combinacoes or distancia_horizontal < combinacoes[chave][0]:
+                combinacoes[chave] = (distancia_horizontal, creeper)
+
+        return [creeper for _, creeper in combinacoes.values()]
+
     def image_callback(self, msg):
         imagem = self.bridge.compressed_imgmsg_to_cv2(msg, "bgr8")
         self.largura = imagem.shape[1]
 
         creepers = self.segmenta_creepers(imagem)
-        self.alvo = max(creepers, key=lambda c: c["area"]) if creepers else None
+        creepers_identificados = self.combina_tags_creepers(
+            self.tags_atuais(), creepers
+        )
+        self.alvo = (
+            max(creepers_identificados, key=lambda c: c["area"])
+            if creepers_identificados
+            else None
+        )
 
         if self.alvo is not None:
             cv2.circle(imagem, self.alvo["center"], 8, (0, 255, 255), -1)
