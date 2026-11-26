@@ -6,6 +6,8 @@
 
 Leia [ARQUITETURA.md](ARQUITETURA.md) para a auditoria dos arquivos originais, os frames, as transições, as heurísticas e as limitações das missões 5–9.
 
+O [relatório técnico das missões 1–4](Relatorio_Tecnico_Robcomp.pdf) está na raiz do repositório. Para gerá-lo novamente, execute `python3 relatorio/gerar_relatorio.py` com ReportLab, Matplotlib, NumPy, Pillow e as fontes Lato e DejaVu instalados.
+
 ## Pacote e preparação
 
 O pacote ROS 2 desta árvore é **`projeto_final`**. A cópia indicada em `~/Desktop/robcomp_projeto-main` se chama `entregavel_projeto` e não foi alterada. Após compilar no workspace ROS 2:
