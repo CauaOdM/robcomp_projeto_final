@@ -1,5 +1,5 @@
+import os
 import rclpy
-import numpy as np
 from rclpy.node import Node
 from geometry_msgs.msg import Twist
 from sensor_msgs.msg import Image, CompressedImage
@@ -13,6 +13,12 @@ class SegueLinha(Node): # Mude o nome da classe
         super().__init__('seguelinha_node')
         self.timer = None
         self.running = True
+        self.declare_parameter('mostrar_imagem', False)
+        self.declare_parameter('idade_max_imagem_s', 1.0)
+        self.declare_parameter('tempo_limite_sem_linha_s', 20.0)
+        self.ultima_imagem_ns = None
+        self.sem_linha_desde_ns = None
+        self.failed = False
 
         self.bridge = CvBridge()
         self.image_sub = self.create_subscription(
@@ -49,6 +55,10 @@ class SegueLinha(Node): # Mude o nome da classe
 
     def reset(self):
         self.twist = Twist()
+        self.cx_linha = self.erro = None
+        self.ultima_imagem_ns = None
+        self.sem_linha_desde_ns = None
+        self.failed = False
         self.robot_state = 'seguir' # Inicie a ação
         if self.timer is None:
             self.timer = self.create_timer(0.25, self.control) # Timer para o controle
@@ -81,36 +91,54 @@ class SegueLinha(Node): # Mude o nome da classe
 
     def stop(self):
         self.twist = Twist() # Zera a velocidade
-        print("Parando o robô.")
-        self.timer.cancel() # Finaliza o timer
-        self.timer = None # Reseta a variável do timer
+        self.cmd_vel_pub.publish(self.twist)
+        if self.timer is not None:
+            self.timer.cancel() # Finaliza o timer
+            self.timer = None
         self.robot_state = 'done' # Ação finalizada
     
     def done(self):
         self.twist = Twist() # Zera a velocidade
 
     def control(self): # Controla a máquina de estados - eh chamado pelo timer
-        print(f'Estado Atual: {self.robot_state}')
+        if (self.ultima_imagem_ns is None or
+                (self.get_clock().now().nanoseconds - self.ultima_imagem_ns) / 1e9 >
+                self.get_parameter('idade_max_imagem_s').value):
+            self.twist = Twist()
+            self.cmd_vel_pub.publish(self.twist)
+            return
+        if (self.sem_linha_desde_ns is not None and
+                (self.get_clock().now().nanoseconds - self.sem_linha_desde_ns) / 1e9 >
+                self.get_parameter('tempo_limite_sem_linha_s').value):
+            self.failed = True
+            self.stop()
+            return
         self.state_machine[self.robot_state]() # Chama o método do estado atual 
         self.cmd_vel_pub.publish(self.twist) # Publica a velocidade
 
     def image_callback(self, msg):
         cv_image = self.bridge.compressed_imgmsg_to_cv2(msg, "bgr8") # if CompressedImage
+        self.ultima_imagem_ns = self.get_clock().now().nanoseconds
         self.h = cv_image.shape[0] // 2
         self.w = cv_image.shape[1] // 2
         cv_image = cv_image[self.h:self.h * 2]
-        cv2.imshow('Image', cv_image)
-        cv2.waitKey(1)
+        if self.get_parameter('mostrar_imagem').value and (os.getenv('DISPLAY') or os.getenv('WAYLAND_DISPLAY')):
+            cv2.imshow('SegueLinha', cv_image)
+            cv2.waitKey(1)
         # Faça aqui o processamento da imagem
         # ou chame uma classe ou função que faça isso
         self.cx_linha = self.encontra_segmento(cv_image.copy())
         if self.cx_linha is None:
+            if self.sem_linha_desde_ns is None:
+                self.sem_linha_desde_ns = self.ultima_imagem_ns
             if self.girar_sem_linha:
                 self.erro = None # sem linha: o estado 'girar' cuida disso
                 return
             # sem linha: finge que ela esta na borda DIREITA da imagem,
             # entao o robo continua andando e virando para a direita
             self.cx_linha = 1.5 * self.w
+        else:
+            self.sem_linha_desde_ns = None
         self.calcula_erro(self.cx_linha)
 
     def encontra_segmento(self, img):
