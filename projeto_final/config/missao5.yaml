@@ -21,5 +21,7 @@ detecta_portais_node:
     id_entrada: 200
     id_saida: 100
     exibir_camera: true
-    topico_imagem: /camera/image_raw/compressed
-    imagem_comprimida: true
+    # Mesmo formato do nó de visão básico do curso.
+    # O nó também reconhece o fluxo /compressed se somente ele estiver disponível.
+    topico_imagem: /camera/image_raw
+    imagem_comprimida: false

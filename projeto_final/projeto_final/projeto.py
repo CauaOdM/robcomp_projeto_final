@@ -87,6 +87,7 @@ def main(args=None):
         node.timer.cancel()
         node.explorador.timer.cancel()
         node.portais.timer_camera.cancel()
+        node.portais.timer_fonte.cancel()
         node.localizacao.timer.cancel()
         if rclpy.ok():
             node.navegacao.stop()
