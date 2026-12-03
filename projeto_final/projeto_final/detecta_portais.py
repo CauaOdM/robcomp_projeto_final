@@ -20,17 +20,23 @@ class DetectaPortais(Node):
         self.declare_parameter('exibir_camera', True)
         self.declare_parameter('topico_imagem', '/camera/image_raw')
         self.declare_parameter('imagem_comprimida', False)
+        self.declare_parameter('memoria_tag', 0.8)
+        self.declare_parameter('confirmacoes_tag', 2)
         self.id_entrada = self.get_parameter('id_entrada').value
         self.id_saida = self.get_parameter('id_saida').value
         self.exibir_camera = self.get_parameter('exibir_camera').value
         self.topico_imagem = self.get_parameter('topico_imagem').value
         self.imagem_comprimida = self.get_parameter('imagem_comprimida').value
+        self.memoria_tag = self.get_parameter('memoria_tag').value
+        self.confirmacoes_tag = self.get_parameter('confirmacoes_tag').value
         self.bridge = CvBridge()
         self.imagem = None
         self.largura = None
         self.ultima_imagem = None
         self.ultima_tag = None
         self.tags = {}
+        self.tempo_tags = {}
+        self.contagem_tags = {}
         self.estado = 'aguardar'
         self.status = 'Aguardando sensores e Nav2'
         self.tag_sub = self.create_subscription(
@@ -50,6 +56,9 @@ class DetectaPortais(Node):
 
     def verificar_fonte(self):
         if self.ultima_imagem is not None and self.agora() - self.ultima_imagem <= 1.0:
+            return
+        # Um atraso não deve alternar entre raw/compressed e interromper a missão.
+        if self.count_publishers(self.topico_imagem) > 0:
             return
         for topico, comprimida in (
             ('/camera/image_raw', False),
@@ -76,20 +85,33 @@ class DetectaPortais(Node):
         self.mostrar_camera()
 
     def tag_callback(self, msg):
-        self.tags = {
+        deteccoes = {
             tag.id: tag for tag in msg.tags
             if math.isfinite(tag.distance) and tag.distance > 0.0
             and math.isfinite(tag.center.x) and math.isfinite(tag.center.y)
         }
-        self.ultima_tag = self.agora()
+        agora = self.agora()
+        for identificador, tag in deteccoes.items():
+            if self.idade_tag(identificador) > self.memoria_tag:
+                self.contagem_tags[identificador] = 0
+            self.contagem_tags[identificador] = min(
+                self.confirmacoes_tag, self.contagem_tags.get(identificador, 0) + 1
+            )
+            self.tags[identificador] = tag
+            self.tempo_tags[identificador] = agora
+        self.ultima_tag = agora
 
     def obter(self, identificador):
+        if self.contagem_tags.get(identificador, 0) < self.confirmacoes_tag:
+            return None
         return self.tags_atuais().get(identificador)
 
+    def idade_tag(self, identificador):
+        return self.agora() - self.tempo_tags.get(identificador, -math.inf)
+
     def tags_atuais(self):
-        if self.ultima_tag is None or self.agora() - self.ultima_tag > 0.5:
-            return {}
-        return self.tags
+        return {identificador: tag for identificador, tag in self.tags.items()
+                if self.idade_tag(identificador) <= self.memoria_tag}
 
     def desenhar_tags(self, imagem):
         tags = self.tags_atuais()
@@ -103,7 +125,12 @@ class DetectaPortais(Node):
             centro = (int(tag.center.x), int(tag.center.y))
             cv2.circle(imagem, centro, 8, cor, 2)
             texto = f'ID {tag.id} | {nome} | {tag.distance:.2f} m'
-            x = max(0, min(centro[0] - 100, imagem.shape[1] - 300))
+            if self.contagem_tags.get(tag.id, 0) < self.confirmacoes_tag:
+                texto += ' | confirmando'
+            elif self.idade_tag(tag.id) > 0.35:
+                texto += ' | recuperando'
+            largura_texto = cv2.getTextSize(texto, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 2)[0][0]
+            x = max(0, min(centro[0] - largura_texto // 2, imagem.shape[1] - largura_texto))
             y = max(20, min(centro[1] - 15, imagem.shape[0] - 10))
             cv2.putText(imagem, texto, (x, y), cv2.FONT_HERSHEY_SIMPLEX, 0.5, cor, 2)
         return 'Tags: ' + ', '.join(map(str, tags)) if tags else 'Nenhuma tag detectada'

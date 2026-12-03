@@ -18,6 +18,8 @@ def criar_camera(monkeypatch, comprimida=False):
     camera.topico_imagem = '/camera/image_raw/compressed' if comprimida else '/camera/image_raw'
     camera.ultima_imagem = camera.ultima_tag = None
     camera.tags = {}
+    camera.tempo_tags, camera.contagem_tags = {}, {}
+    camera.memoria_tag, camera.confirmacoes_tag = 0.8, 2
     camera.exibir_camera = True
     camera.estado = 'aguardar'
     camera.status = 'Aguardando /map_pose e Nav2'
@@ -81,4 +83,15 @@ def test_fluxo_ativo_nao_e_trocado(monkeypatch):
     camera.ultima_imagem = 10.0
     camera.verificar_fonte()
     assert not camera.imagem_comprimida
+    assert camera.topico_imagem == '/camera/image_raw'
+
+
+def test_atraso_com_publisher_presente_nao_alterna_raw_e_compressed(monkeypatch):
+    camera, _ = criar_camera(monkeypatch)
+    camera.ultima_imagem = 8.0
+    camera.count_publishers = lambda topico: 1
+    destruicoes = []
+    camera.destroy_subscription = destruicoes.append
+    camera.verificar_fonte()
+    assert not destruicoes
     assert camera.topico_imagem == '/camera/image_raw'

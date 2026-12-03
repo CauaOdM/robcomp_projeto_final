@@ -1,6 +1,7 @@
 """Ação de navegação no frame map, executada pelo Nav2."""
 
 import math
+import time
 
 from action_msgs.msg import GoalStatus
 from lifecycle_msgs.msg import State
@@ -20,6 +21,7 @@ class Navegacao(Node):
         self.cancelar_solicitado = False
         self.smoother_ativo = False
         self.consulta_estado = None
+        self.inicio_consulta = 0.0
         self.estado_cliente = self.create_client(GetState, '/velocity_smoother/get_state')
         self.timer_estado = self.create_timer(1.0, self.consultar_estado)
 
@@ -27,8 +29,14 @@ class Navegacao(Node):
         if not self.estado_cliente.service_is_ready():
             self.smoother_ativo = False
             return
+        agora = time.monotonic()
         if self.consulta_estado is not None and not self.consulta_estado.done():
-            return
+            if agora - self.inicio_consulta < 2.0:
+                return
+            # Um servidor reiniciado não responderá à consulta enviada à instância antiga.
+            self.estado_cliente.remove_pending_request(self.consulta_estado)
+            self.smoother_ativo = False
+        self.inicio_consulta = agora
         self.consulta_estado = self.estado_cliente.call_async(GetState.Request())
         self.consulta_estado.add_done_callback(self.receber_estado)
 

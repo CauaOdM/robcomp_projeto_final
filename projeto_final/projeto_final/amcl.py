@@ -1,10 +1,11 @@
-"""Ponte de pose do SLAM; o nome AMCL foi mantido por compatibilidade com o curso.
+"""Lê a pose map -> base_link usando a cadeia temporal do TF.
 
-Compõe map -> odom com a odometria no instante em que ela foi medida.
-Não executa o algoritmo AMCL e não publica transformações em /tf.
+O nome AMCL é mantido por compatibilidade com o curso. Este auxiliar não
+executa o algoritmo AMCL e não cria transformações em /tf.
 """
 
 import math
+import time
 
 import rclpy
 from geometry_msgs.msg import PoseWithCovarianceStamped
@@ -16,16 +17,16 @@ from rclpy.time import Time
 from tf2_ros import Buffer, TransformException, TransformListener
 
 
-def yaw_quaternion(q):
-    return math.atan2(2.0 * (q.w * q.z + q.x * q.y),
-                      1.0 - 2.0 * (q.y * q.y + q.z * q.z))
-
-
 class AMCL(Node):
     def __init__(self, topico_pose='/amcl_pose'):
         super().__init__('amcl_manual_pose_reader')
-        self.odom = None
+        self.declare_parameter('frame_base', 'base_link')
+        self.frame_base = self.get_parameter('frame_base').value
+        self.ultimo_odom_recebido = None
+        self.ultimo_stamp_tf = None
+        self.ultima_pose_nova = None
         self.pose_ready = False
+        self.motivo_espera = 'Aguardando /odom e TF map -> base_link.'
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
         self.odom_subscription = self.create_subscription(
@@ -35,57 +36,54 @@ class AMCL(Node):
             PoseWithCovarianceStamped, topico_pose, 10
         )
         self.timer = self.create_timer(0.1, self.atualizar_pose)
-        self.get_logger().info('Aguardando /odom e TF map -> odom sincronizados.')
+        self.get_logger().info(self.motivo_espera)
 
     def odom_callback(self, msg):
-        self.odom = msg
+        # O recebimento monitora o fluxo sem supor que o PC e o emissor têm a mesma data.
+        self.ultimo_odom_recebido = time.monotonic()
+
+    def aguardar(self, motivo):
+        self.pose_ready = False
+        self.motivo_espera = motivo
+        self.get_logger().warning(motivo, throttle_duration_sec=5.0)
 
     def atualizar_pose(self):
-        self.pose_ready = False
-        if self.odom is None:
+        agora = time.monotonic()
+        if self.ultimo_odom_recebido is None or agora - self.ultimo_odom_recebido > 1.0:
+            self.aguardar('Aguardando mensagens recentes em /odom.')
             return
-        instante = Time.from_msg(self.odom.header.stamp)
-        atraso = (self.get_clock().now() - instante).nanoseconds / 1e9
-        if atraso > 1.0 or atraso < -0.2:
-            self.get_logger().warning(
-                f'/odom fora da janela de tempo: agora - header.stamp = {atraso:.2f} s. '
-                'Confira a sincronizacao dos relogios do PC e do robo e use_sim_time.',
-                throttle_duration_sec=5.0,
-            )
-            return
-
-        frame_odom = self.odom.header.frame_id.lstrip('/')
         try:
-            transformacao = self.tf_buffer.lookup_transform('map', frame_odom, instante)
+            # Time() consulta o instante comum mais recente da cadeia inteira.
+            # O TF interpola odom -> base_link nesse mesmo instante.
+            tf = self.tf_buffer.lookup_transform('map', self.frame_base, Time())
         except TransformException as erro:
-            self.get_logger().warning(
-                f'Aguardando TF map -> {frame_odom} no instante da odometria: {erro}',
-                throttle_duration_sec=5.0,
-            )
+            self.aguardar(f'Aguardando TF map -> {self.frame_base}: {erro}')
             return
 
-        transformacao = transformacao.transform
-        yaw_mapa = yaw_quaternion(transformacao.rotation)
-        pose_odom = self.odom.pose.pose
-        x, y = pose_odom.position.x, pose_odom.position.y
-        self.x = transformacao.translation.x + x * math.cos(yaw_mapa) - y * math.sin(yaw_mapa)
-        self.y = transformacao.translation.y + x * math.sin(yaw_mapa) + y * math.cos(yaw_mapa)
-        yaw = yaw_mapa + yaw_quaternion(pose_odom.orientation)
-        self.yaw = math.atan2(math.sin(yaw), math.cos(yaw))
+        stamp = (tf.header.stamp.sec, tf.header.stamp.nanosec)
+        if stamp == self.ultimo_stamp_tf:
+            if agora - self.ultima_pose_nova > 1.0:
+                self.aguardar(f'TF map -> {self.frame_base} parou de atualizar.')
+            return
 
+        self.ultimo_stamp_tf = stamp
+        self.ultima_pose_nova = agora
+        transformacao = tf.transform
+        self.x, self.y = transformacao.translation.x, transformacao.translation.y
+        q = transformacao.rotation
+        self.yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y),
+                              1.0 - 2.0 * (q.y * q.y + q.z * q.z))
         msg = PoseWithCovarianceStamped()
-        # Preserva o instante da medição; uma pose antiga não vira uma pose atual.
-        msg.header.stamp = self.odom.header.stamp
-        msg.header.frame_id = 'map'
+        msg.header = tf.header
         msg.pose.pose.position.x = self.x
         msg.pose.pose.position.y = self.y
-        msg.pose.pose.orientation.z = math.sin(self.yaw / 2.0)
-        msg.pose.pose.orientation.w = math.cos(self.yaw / 2.0)
+        msg.pose.pose.orientation = q
         # Valores didáticos do auxiliar do curso, sem estimativa de incerteza.
         msg.pose.covariance[0] = msg.pose.covariance[7] = 0.05
         msg.pose.covariance[35] = 0.10
         self.amcl_pose_publisher.publish(msg)
         self.pose_ready = True
+        self.motivo_espera = None
 
 
 def main(args=None):

@@ -23,6 +23,10 @@ setup(
     entry_points={
         'console_scripts': [
             'projeto = projeto_final.projeto:main',
+            'navigation = projeto_final.infraestrutura:main',
+            'navigation_real = projeto_final.robo_real:navigation_main',
+            'projeto_real = projeto_final.robo_real:projeto_main',
+            'relogio_robo = projeto_final.relogio_robo:main',
             'amcl = projeto_final.amcl:main',
             'goto = projeto_final.goto:main',
             'segue_linha = projeto_final.seguidor_de_linha:main',

@@ -1,0 +1,22 @@
+# Fonte ROS baseada na época dos sensores reais, independente da data do notebook.
+# Use os comandos navigation_real e projeto_real para aplicar também os remapeamentos.
+/**:
+  ros__parameters:
+    use_sim_time: true
+
+navigation_node:
+  ros__parameters:
+    relogio_robo: true
+
+projeto_node:
+  ros__parameters:
+    iniciar_infraestrutura: false
+
+explorador_node:
+  ros__parameters:
+    mapear_tudo: false
+
+detecta_portais_node:
+  ros__parameters:
+    id_entrada: 200
+    id_saida: 100

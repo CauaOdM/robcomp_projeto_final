@@ -1,0 +1,15 @@
+# Perfil do TurtleBot3 Burger sem garra do my_gazebo.
+# O raio inclui a caixa de colisão do corpo e uma margem.
+/**:
+  ros__parameters:
+    use_sim_time: true
+projeto_node:
+  ros__parameters:
+    iniciar_infraestrutura: true
+    exibir_mapa: true
+explorador_node:
+  ros__parameters:
+    raio_robo: 0.13
+navigation_node:
+  ros__parameters:
+    raio_robo: 0.13

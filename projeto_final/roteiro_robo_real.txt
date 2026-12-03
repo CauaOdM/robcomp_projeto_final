@@ -1,0 +1,103 @@
+TESTE DO LABIRINTO NO TURTLEBOT REAL — ROBÔ 06
+
+Entrada: tag 200. Saída: tag 100.
+mapear_tudo=false: ao confirmar a saída, cancela a exploração e se aproxima
+do portal. Não precisa esgotar as fronteiras.
+navigation_real e projeto_real usam a época dos sensores reais do robô.
+O primeiro publica /projeto/clock a partir dos timestamps de /odom;
+Cartographer, Nav2, RViz e a missão usam essa mesma referência de tempo.
+Não é necessário alterar a data do notebook ou acessar a internet.
+Não acrescente use_sim_time:=false aos comandos *_real: neste modo, o
+parâmetro true seleciona o relógio ROS fornecido pelo robô.
+
+Os comandos abaixo são executados NO NOTEBOOK, em dois terminais.
+Conecte ao Wi-Fi do robô. Os sensores e /tag_list já são iniciados pelo robô.
+Depois da preparação, todos os comandos funcionam sem internet.
+
+PREPARAÇÃO — antes de ir para a pista (já executada nesta alteração)
+
+    source /opt/ros/humble/setup.bash
+    cd ~/colcon_ws
+    colcon build --packages-select projeto_final --symlink-install
+    source install/setup.bash
+
+NA PISTA
+
+Encerre o Gazebo e as instâncias anteriores de missão, Cartographer e Nav2.
+Coloque o robô logo dentro da entrada, apontando para o labirinto.
+A posição inicial define a barreira virtual atrás do robô; o programa não
+procura a tag 200 para entrar automaticamente a partir do lado de fora.
+
+TERMINAL 1 — Cartographer + Nav2 + RViz
+
+    source ~/robotica.sh
+    export ROS_LOCALHOST_ONLY=0
+    ros2 daemon stop
+    ros2 run projeto_final navigation_real
+
+Mantenha este terminal aberto. Aguarde o mapa aparecer no RViz e os
+servidores do Nav2 ficarem ativos. O Terminal 2 aguarda os dados necessários.
+
+TERMINAL 2 — missão
+
+    source ~/robotica.sh
+    export ROS_LOCALHOST_ONLY=0
+    ros2 run projeto_final projeto_real
+
+Os comandos carregam config/robo_real.yaml com entrada 200, saída 100,
+mapear_tudo=false e iniciar_infraestrutura=false na missão.
+
+A missão começa automaticamente quando sensores, mapa, TF e Nav2 estão prontos.
+A saída é alcançada ao alinhar com a tag 100 a aproximadamente 0,45 m
+(tolerância de 0,05 m). O robô para junto ao portal; não atravessa a tag.
+
+PARAR OU REPETIR
+
+Para interromper a missão: Ctrl+C no Terminal 2.
+Depois, para encerrar Cartographer/Nav2/RViz: Ctrl+C no Terminal 1.
+Para repetir do zero, encerre ambos, recoloque o robô na entrada e execute
+novamente o Terminal 1 e depois o Terminal 2; o SLAM começa um mapa novo.
+Não rode teleop nem outra missão enquanto a missão estiver executando.
+
+SE FICAR EM "AGUARDANDO"
+
+Antes de relançar a missão, use o Terminal 2 para conferir a comunicação:
+
+    source ~/robotica.sh
+    export ROS_LOCALHOST_ONLY=0
+    ros2 topic list
+    ros2 topic echo /odom --once --qos-reliability best_effort --field header
+    ros2 topic echo /scan --once --qos-reliability best_effort --field header
+    ros2 topic echo /tag_list --once --qos-reliability best_effort
+    ros2 topic echo /projeto/clock --once --qos-reliability best_effort
+
+Cada echo termina ao receber uma mensagem; Ctrl+C interrompe se não chegar.
+Para a câmera, deve existir /camera/image_raw ou /camera/image_raw/compressed.
+A lista de tags pode vir vazia se não houver tag visível.
+O arquivo ~/robotica.sh configura o ROS_DOMAIN_ID=30 e CycloneDDS nos dois
+terminais. O número 06 do robô não deve ser usado como domínio ROS por suposição.
+
+Se só houver imagem comprimida, a seleção é automática. Para forçá-la,
+execute a missão assim:
+
+    ros2 run projeto_final projeto_real --ros-args \
+      -p topico_imagem:=/camera/image_raw/compressed -p imagem_comprimida:=true
+
+Se aparecer "Aguardando /projeto/clock", confira se navigation_real está
+executando e se /odom está chegando. O relógio precisa de /odom para iniciar.
+Se a odometria parar por mais de 1 segundo, ou a data do robô der um salto,
+o supervisor encerra a navegação e envia velocidade zero. Confira a conexão
+e reinicie os dois terminais.
+
+POR QUE O ERRO DE DATA APARECEU NESTA MISSÃO
+
+O log mostrava dados do robô de 11/07/2025 e dados locais de 03/12/2026.
+As missões que usam diretamente a odometria podem funcionar mesmo assim.
+Cartographer e Nav2 combinam TFs no mesmo instante; sem uma época comum,
+o TF rejeita os dados com TF_OLD_DATA/extrapolation into the past.
+O perfil *_real resolve a diferença para os nós deste projeto, usando um
+relógio privado e preservando os timestamps originais dos sensores.
+Isso pressupõe /odom, /scan e TFs do robô na mesma referência de tempo.
+
+Não inicie os launches do Gazebo, gazebo_aux deteccoes, outro navigation2,
+outro Cartographer ou AMCL junto destes dois comandos.

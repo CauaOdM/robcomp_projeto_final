@@ -1,7 +1,17 @@
+/**:
+  ros__parameters:
+    # Relógio de sistema; exige datas sincronizadas entre as máquinas.
+    # navigation_real/projeto_real usam config/robo_real.yaml e o relógio do robô.
+    use_sim_time: false
+
 projeto_node:
   ros__parameters:
-    # Cartographer e Nav2 são iniciados pelo próprio comando ros2 run.
-    iniciar_infraestrutura: true
+    # Cartographer e Nav2 externos devem usar o mesmo use_sim_time do projeto.
+    iniciar_infraestrutura: false
+
+navigation_node:
+  ros__parameters:
+    exibir_mapa: true
 
 explorador_node:
   ros__parameters:
@@ -9,12 +19,19 @@ explorador_node:
     raio_robo: 0.18
     # Largura da barreira virtual que impede a volta pela entrada.
     largura_entrada: 1.5
+    bloquear_entrada: true
+    # Ao confirmar a saída, interrompe a exploração e se aproxima do portal.
+    mapear_tudo: false
     # Distância câmera-tag ao parar no portal de saída, em metros.
     distancia_saida: 0.45
     tolerancia_saida: 0.05
     vel_linear: 0.06
     vel_angular: 0.35
     timeout_destino: 90.0
+    # Prefere destinos mais distantes quando há espaço livre já conhecido.
+    passo_exploracao: 0.6
+    # Faz a varredura visual após avançar, em vez de girar em cada pequeno destino.
+    distancia_observacao: 1.0
 
 detecta_portais_node:
   ros__parameters:
@@ -25,3 +42,5 @@ detecta_portais_node:
     # O nó também reconhece o fluxo /compressed se somente ele estiver disponível.
     topico_imagem: /camera/image_raw
     imagem_comprimida: false
+    memoria_tag: 0.8
+    confirmacoes_tag: 2
