@@ -15,3 +15,6 @@ detecta_portais_node:
   ros__parameters:
     id_entrada: 200
     id_saida: 100
+    exibir_camera: true
+    topico_imagem: /camera/image_raw/compressed
+    imagem_comprimida: true

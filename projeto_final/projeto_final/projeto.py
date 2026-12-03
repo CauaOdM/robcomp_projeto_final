@@ -10,6 +10,7 @@ na distância câmera-tag definida em config/missao5.yaml.
 
 import time
 
+import cv2
 import rclpy
 from geometry_msgs.msg import Twist
 from rclpy.executors import ExternalShutdownException, SingleThreadedExecutor
@@ -65,6 +66,7 @@ def main(args=None):
     finally:
         node.timer.cancel()
         node.explorador.timer.cancel()
+        node.portais.timer_camera.cancel()
         if rclpy.ok():
             node.navegacao.stop()
             limite = time.monotonic() + 3.0
@@ -74,6 +76,8 @@ def main(args=None):
         executor.shutdown()
         for no in reversed(nos):
             no.destroy_node()
+        if node.portais.exibir_camera:
+            cv2.destroyAllWindows()
         if rclpy.ok():
             rclpy.shutdown()
 

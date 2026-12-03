@@ -1,20 +1,19 @@
 """Missão 5: explorar com SLAM e alcançar o portal identificado pela tag 100."""
 
 import math
+import time
 
 import numpy as np
 from geometry_msgs.msg import PoseWithCovarianceStamped, Twist
-from nav_msgs.msg import OccupancyGrid
+from nav_msgs.msg import OccupancyGrid, Odometry
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
 from sensor_msgs.msg import LaserScan
 
-from robcomp_util.odom import Odom
-
 from projeto_final.fronteiras import Fronteiras, yaw_quaternion
 
 
-class Explorador(Node, Odom):
+class Explorador(Node):
     def __init__(self, navegacao, portais):
         Node.__init__(self, 'explorador_node')
         self.navegacao = navegacao
@@ -49,6 +48,8 @@ class Explorador(Node, Odom):
         self.robot_state = 'done'
         self.resultado = None
         self.sucesso = False
+        self.ultimo_status = None
+        self.ultimo_aviso = 0.0
         self.state_machine = {
             'aguardar': self.aguardar,
             'observar': self.observar,
@@ -60,7 +61,9 @@ class Explorador(Node, Odom):
             'done': self.done,
         }
 
-        Odom.__init__(self)
+        self.odom_sub = self.create_subscription(
+            Odometry, '/odom', self.odom_callback, qos_profile_sensor_data
+        )
         self.map_sub = self.create_subscription(
             OccupancyGrid, '/map', self.map_callback, 1
         )
@@ -80,7 +83,9 @@ class Explorador(Node, Odom):
         return self.get_clock().now().nanoseconds / 1e9
 
     def odom_callback(self, msg):
-        Odom.odom_callback(self, msg)
+        pose = msg.pose.pose
+        self.x, self.y = pose.position.x, pose.position.y
+        self.yaw = yaw_quaternion(pose.orientation)
         self.ultimo_odom = self.agora()
         if self.yaw_anterior is not None and self.robot_state == 'observar':
             delta = self.yaw - self.yaw_anterior
@@ -88,14 +93,14 @@ class Explorador(Node, Odom):
         self.yaw_anterior = self.yaw
 
     def pose_callback(self, msg):
-        if msg.header.frame_id != 'map':
+        if msg.header.frame_id.lstrip('/') != 'map':
             return
         p = msg.pose.pose
         self.pose = (p.position.x, p.position.y, yaw_quaternion(p.orientation))
         self.ultima_pose = self.agora()
 
     def map_callback(self, msg):
-        if msg.header.frame_id != 'map' or not msg.data:
+        if msg.header.frame_id.lstrip('/') != 'map' or not msg.data:
             return
         self.mapa_original = msg
         self.ultimo_mapa = self.agora()
@@ -119,14 +124,26 @@ class Explorador(Node, Odom):
         self.menor_distancia = float(np.min(distancias[validos])) if np.any(validos) else 0.0
         self.ultimo_scan = self.agora()
 
-    def dados_prontos(self):
+    def pendencias_dados(self):
         agora = self.agora()
         leituras = (
-            (self.ultimo_mapa, 5.0), (self.ultima_pose, 1.0),
-            (self.ultimo_odom, 1.0), (self.ultimo_scan, 1.0),
-            (self.portais.ultima_imagem, 1.0),
+            ('/map', self.ultimo_mapa, 5.0),
+            ('/map_pose (TF map -> odom)', self.ultima_pose, 1.0),
+            ('/odom', self.ultimo_odom, 1.0),
+            ('/scan', self.ultimo_scan, 1.0),
+            (self.portais.topico_imagem, self.portais.ultima_imagem, 1.0),
         )
-        return all(tempo is not None and agora - tempo <= limite for tempo, limite in leituras)
+        return [nome for nome, tempo, limite in leituras
+                if tempo is None or agora - tempo > limite]
+
+    def informar_status(self, mensagem):
+        self.portais.estado = self.robot_state
+        self.portais.status = mensagem
+        agora = time.monotonic()
+        if mensagem != self.ultimo_status or agora - self.ultimo_aviso >= 5.0:
+            self.get_logger().info(mensagem)
+            self.ultimo_status = mensagem
+            self.ultimo_aviso = agora
 
     def reset(self):
         self.entrada = self.pose_saida = None
@@ -138,8 +155,6 @@ class Explorador(Node, Odom):
         self.robot_state = 'aguardar'
 
     def aguardar(self):
-        if not self.navegacao.cliente.server_is_ready():
-            return
         if self.entrada is None:
             self.entrada = self.pose
             self.atualizar_mapa()
@@ -247,7 +262,9 @@ class Explorador(Node, Odom):
         if self.robot_state == 'done':
             return
         self.twist = Twist()
-        if self.robot_state not in ('cancelar', 'stop') and not self.dados_prontos():
+        pendencias = self.pendencias_dados() + self.navegacao.pendencias()
+        if self.robot_state not in ('cancelar', 'stop') and pendencias:
+            self.informar_status('Aguardando: ' + '; '.join(pendencias))
             if self.navegacao.robot_state != 'done':
                 self.iniciar_cancelamento('aguardar')
             else:
@@ -260,6 +277,7 @@ class Explorador(Node, Odom):
             self.iniciar_cancelamento('aproximar')
 
         self.state_machine[self.robot_state]()
+        self.informar_status(f'Estado: {self.robot_state}')
         # Aguarda o fim do Nav2 antes de assumir o controle da aproximação.
         if self.navegacao.robot_state == 'done':
             self.cmd_pub.publish(self.twist)

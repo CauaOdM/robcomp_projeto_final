@@ -3,6 +3,8 @@
 import math
 
 from action_msgs.msg import GoalStatus
+from lifecycle_msgs.msg import State
+from lifecycle_msgs.srv import GetState
 from nav2_msgs.action import NavigateToPose
 from rclpy.action import ActionClient
 from rclpy.node import Node
@@ -16,6 +18,30 @@ class Navegacao(Node):
         self.sucesso = False
         self.goal_handle = None
         self.cancelar_solicitado = False
+        self.smoother_ativo = False
+        self.consulta_estado = None
+        self.estado_cliente = self.create_client(GetState, '/velocity_smoother/get_state')
+        self.timer_estado = self.create_timer(1.0, self.consultar_estado)
+
+    def consultar_estado(self):
+        if not self.estado_cliente.service_is_ready():
+            self.smoother_ativo = False
+            return
+        if self.consulta_estado is not None and not self.consulta_estado.done():
+            return
+        self.consulta_estado = self.estado_cliente.call_async(GetState.Request())
+        self.consulta_estado.add_done_callback(self.receber_estado)
+
+    def receber_estado(self, futuro):
+        self.smoother_ativo = futuro.result().current_state.id == State.PRIMARY_STATE_ACTIVE
+
+    def pendencias(self):
+        pendencias = []
+        if not self.cliente.server_is_ready():
+            pendencias.append('Nav2: /navigate_to_pose indisponivel')
+        if not self.smoother_ativo:
+            pendencias.append('Nav2: velocity_smoother inativo')
+        return pendencias
 
     def reset(self, destino):
         if self.robot_state != 'done':

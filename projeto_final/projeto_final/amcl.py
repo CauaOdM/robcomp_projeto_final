@@ -34,7 +34,7 @@ class AMCL(Node):
 
         # QoS para /odom
         odom_qos = QoSProfile(
-            reliability=ReliabilityPolicy.RELIABLE,
+            reliability=ReliabilityPolicy.BEST_EFFORT,
             history=HistoryPolicy.KEEP_LAST,
             depth=10,
             durability=DurabilityPolicy.VOLATILE,
@@ -177,7 +177,7 @@ class AMCL(Node):
 
                 self.publish_amcl_pose()
 
-                self.get_logger().info(
+                self.get_logger().debug(
                     f'Published /amcl_pose: '
                     f'x={self.x:.2f}, y={self.y:.2f}, yaw={self.yaw:.2f} rad'
                 )

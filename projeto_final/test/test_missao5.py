@@ -122,7 +122,7 @@ def test_aproximacao_so_comeca_apos_cancelamento_terminal():
 def test_tag_200_nao_e_saida_e_deteccao_antiga_expira():
     portais = DetectaPortais.__new__(DetectaPortais)
     portais.agora = lambda: 10.0
-    tag = SimpleNamespace(id=200, distance=1.0, center=SimpleNamespace(x=320.0))
+    tag = SimpleNamespace(id=200, distance=1.0, center=SimpleNamespace(x=320.0, y=240.0))
     portais.tag_callback(SimpleNamespace(tags=[tag]))
     assert portais.obter(100) is None
     assert portais.obter(200) is tag
@@ -158,12 +158,51 @@ def test_sensor_desatualizado_cancela_nav2_sem_publicar_comando_concorrente():
     explorador = explorador_stub()
     chamadas = []
     explorador.robot_state = 'navegar'
-    explorador.dados_prontos = lambda: False
+    explorador.pendencias_dados = lambda: ['/scan']
+    explorador.informar_status = lambda mensagem: None
     explorador.navegacao = SimpleNamespace(
         robot_state='navegando', stop=lambda: chamadas.append('cancelar'),
+        pendencias=lambda: [],
     )
     explorador.cmd_pub = SimpleNamespace(publish=lambda msg: chamadas.append(msg))
     explorador.control()
     assert explorador.robot_state == 'cancelar'
     assert explorador.proximo_estado == 'aguardar'
     assert chamadas == ['cancelar']
+
+
+def test_action_server_disponivel_nao_basta_se_smoother_esta_inativo():
+    navegacao = Navegacao.__new__(Navegacao)
+    navegacao.cliente = SimpleNamespace(server_is_ready=lambda: True)
+    navegacao.smoother_ativo = False
+    assert navegacao.pendencias() == ['Nav2: velocity_smoother inativo']
+    navegacao.smoother_ativo = True
+    assert navegacao.pendencias() == []
+
+
+def test_diagnostico_identifica_dados_ausentes_e_desatualizados():
+    explorador = explorador_stub()
+    explorador.ultimo_mapa = 9.0
+    explorador.ultima_pose = None
+    explorador.ultimo_odom = None
+    explorador.ultimo_scan = 9.9
+    explorador.portais.ultima_imagem = 8.0
+    explorador.portais.topico_imagem = '/camera/image_raw/compressed'
+    assert explorador.pendencias_dados() == [
+        '/map_pose (TF map -> odom)', '/odom', '/camera/image_raw/compressed',
+    ]
+
+
+def test_smoother_inativo_impede_giro_e_informa_o_motivo():
+    explorador = explorador_stub()
+    comandos, mensagens = [], []
+    explorador.robot_state = 'observar'
+    explorador.pendencias_dados = lambda: []
+    explorador.informar_status = mensagens.append
+    explorador.navegacao = SimpleNamespace(
+        robot_state='done', pendencias=lambda: ['Nav2: velocity_smoother inativo'],
+    )
+    explorador.cmd_pub = SimpleNamespace(publish=comandos.append)
+    explorador.control()
+    assert comandos == [Twist()]
+    assert mensagens == ['Aguardando: Nav2: velocity_smoother inativo']
