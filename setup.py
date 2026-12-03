@@ -14,6 +14,7 @@ setup(
         ('share/' + package_name, ['package.xml']),
         (os.path.join('share', package_name, 'config'), glob('config/*.json')),
         (os.path.join('share', package_name, 'launch'), glob('launch/*.launch.py')),
+        (os.path.join('share', package_name, 'worlds'), glob('worlds/*.world')),
     ],
     install_requires=['setuptools', 'numpy'],
     zip_safe=True,
@@ -37,6 +38,7 @@ setup(
             'missao_9 = projeto_final.ros.mission_node:main_m9',
             'gravar_pontos = projeto_final.tools.record_waypoints:main',
             'calibrar_hsv = projeto_final.tools.calibrate_hsv:main',
+            'relogio_robo = projeto_final.tools.robot_clock_bridge:main',
         ],
     },
 )
