@@ -1,4 +1,4 @@
-"""SLAM + navegacao por fronteiras sem iniciar o AMCL do Nav2."""
+"""Missão 5 com um Cartographer novo e Nav2 sem mapa salvo ou AMCL."""
 
 import os
 
@@ -18,6 +18,8 @@ def generate_launch_description():
                                 'launch', 'cartographer.launch.py')
     navigation = os.path.join(get_package_share_directory('nav2_bringup'),
                               'launch', 'navigation_launch.py')
+    missao = os.path.join(get_package_share_directory('projeto_final'),
+                         'config', 'missao5.yaml')
     return LaunchDescription([
         DeclareLaunchArgument('use_sim_time', default_value='false'),
         IncludeLaunchDescription(PythonLaunchDescriptionSource(cartographer),
@@ -27,7 +29,8 @@ def generate_launch_description():
                                  launch_arguments={'use_sim_time': use_sim_time,
                                                    'params_file': params}.items()),
         Node(package='projeto_final', executable='amcl', name='map_pose_bridge',
+             remappings=[('/amcl_pose', '/map_pose')],
              parameters=[{'use_sim_time': use_sim_time}]),
-        Node(package='projeto_final', executable='explora', name='explora_labirinto_node',
-             parameters=[{'use_sim_time': use_sim_time}]),
+        Node(package='projeto_final', executable='projeto', output='screen',
+             parameters=[missao, {'use_sim_time': use_sim_time}]),
     ])

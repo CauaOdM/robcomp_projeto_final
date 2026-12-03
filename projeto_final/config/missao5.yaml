@@ -1,0 +1,17 @@
+explorador_node:
+  ros__parameters:
+    # Raio que envolve o robô com a garra recolhida, incluindo a margem de segurança.
+    raio_robo: 0.18
+    # Largura da barreira virtual que impede a volta pela entrada.
+    largura_entrada: 1.5
+    # Distância câmera-tag ao parar no portal de saída, em metros.
+    distancia_saida: 0.45
+    tolerancia_saida: 0.05
+    vel_linear: 0.06
+    vel_angular: 0.35
+    timeout_destino: 90.0
+
+detecta_portais_node:
+  ros__parameters:
+    id_entrada: 200
+    id_saida: 100

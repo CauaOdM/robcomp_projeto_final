@@ -1,0 +1,118 @@
+"""Escolha de destinos no mapa construído durante a exploração."""
+
+import copy
+import math
+from collections import deque
+
+import cv2
+import numpy as np
+
+
+def yaw_quaternion(q):
+    return math.atan2(
+        2.0 * (q.w * q.z + q.x * q.y),
+        1.0 - 2.0 * (q.y * q.y + q.z * q.z),
+    )
+
+
+class Fronteiras:
+    def __init__(self, mapa, raio_robo=0.18):
+        self.mapa = copy.deepcopy(mapa)
+        self.info = self.mapa.info
+        self.resolucao = self.info.resolution
+        self.yaw = yaw_quaternion(self.info.origin.orientation)
+        self.grade = np.array(mapa.data, dtype=np.int16).reshape(
+            self.info.height, self.info.width
+        )
+        self.raio_robo = raio_robo
+
+    def mundo_para_celula(self, x, y):
+        dx = x - self.info.origin.position.x
+        dy = y - self.info.origin.position.y
+        coluna = (dx * math.cos(self.yaw) + dy * math.sin(self.yaw))
+        linha = (-dx * math.sin(self.yaw) + dy * math.cos(self.yaw))
+        return math.floor(linha / self.resolucao), math.floor(coluna / self.resolucao)
+
+    def celula_para_mundo(self, linha, coluna):
+        x = (coluna + 0.5) * self.resolucao
+        y = (linha + 0.5) * self.resolucao
+        return (
+            self.info.origin.position.x + x * math.cos(self.yaw) - y * math.sin(self.yaw),
+            self.info.origin.position.y + x * math.sin(self.yaw) + y * math.cos(self.yaw),
+        )
+
+    def fechar_entrada(self, entrada, largura, recuo=0.4):
+        """Barreira local atrás da pose inicial, que deve apontar para dentro."""
+        linhas, colunas = np.indices(self.grade.shape)
+        x, y = self.celula_para_mundo(linhas, colunas)
+        dx, dy = x - entrada[0], y - entrada[1]
+        longitudinal = dx * math.cos(entrada[2]) + dy * math.sin(entrada[2])
+        lateral = -dx * math.sin(entrada[2]) + dy * math.cos(entrada[2])
+        parede = (
+            (np.abs(longitudinal + recuo) <= max(0.075, self.resolucao))
+            & (np.abs(lateral) <= largura / 2.0)
+        )
+        self.grade[parede] = 100
+        self.mapa.data = self.grade.ravel().tolist()
+
+    def distancias(self, navegavel, inicio):
+        """BFS em espaço livre: a distância respeita paredes e becos."""
+        distancias = np.full(self.grade.shape, -1, dtype=np.int32)
+        linha, coluna = inicio
+        if not (0 <= linha < self.info.height and 0 <= coluna < self.info.width):
+            return distancias
+        if not navegavel[linha, coluna]:
+            return distancias
+
+        fila = deque([inicio])
+        distancias[inicio] = 0
+        while fila:
+            linha, coluna = fila.popleft()
+            for dl, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                l, c = linha + dl, coluna + dc
+                if (0 <= l < self.info.height and 0 <= c < self.info.width
+                        and navegavel[l, c] and distancias[l, c] < 0):
+                    distancias[l, c] = distancias[linha, coluna] + 1
+                    fila.append((l, c))
+        return distancias
+
+    def escolher(self, pose, ignorados=()):
+        """Retorna (x, y, yaw) em área livre próxima de uma fronteira acessível."""
+        livre = (self.grade >= 0) & (self.grade < 25)
+        # Desconhecido e bordas também limitam o espaço para o corpo do robô.
+        borda = np.pad(livre.astype(np.uint8), 1)
+        folga = cv2.distanceTransform(borda, cv2.DIST_L2, 5)[1:-1, 1:-1]
+        margem_celula = self.resolucao * math.sqrt(2.0) / 2.0
+        navegavel = folga * self.resolucao > self.raio_robo + margem_celula
+        distancias = self.distancias(navegavel, self.mundo_para_celula(*pose[:2]))
+        alcancavel = (distancias * self.resolucao >= 0.25) & navegavel
+        linhas, colunas = np.indices(self.grade.shape)
+        xs, ys = self.celula_para_mundo(linhas, colunas)
+        for x, y in ignorados:
+            alcancavel &= np.hypot(xs - x, ys - y) > 0.3
+
+        desconhecido = (self.grade < 0).astype(np.uint8)
+        vizinhos = cv2.dilate(desconhecido, np.ones((3, 3), np.uint8))
+        fronteira = (livre & (vizinhos > 0)).astype(np.uint8)
+        quantidade, rotulos, areas, centroides = cv2.connectedComponentsWithStats(fronteira)
+        raio = math.ceil((self.raio_robo + 0.15) / self.resolucao)
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * raio + 1, 2 * raio + 1))
+        melhor, menor_custo = None, math.inf
+        for grupo in range(1, quantidade):
+            if areas[grupo, cv2.CC_STAT_AREA] * self.resolucao < 0.15:
+                continue
+            proximos = cv2.dilate((rotulos == grupo).astype(np.uint8), kernel) > 0
+            candidatos = np.argwhere(proximos & alcancavel)
+            if not len(candidatos):
+                continue
+            l, c = min(candidatos, key=lambda p: (
+                distancias[tuple(p)],
+                np.hypot(p[1] - centroides[grupo, 0], p[0] - centroides[grupo, 1]),
+            ))
+            custo = distancias[l, c]
+            if custo < menor_custo:
+                x, y = self.celula_para_mundo(l, c)
+                fx, fy = self.celula_para_mundo(centroides[grupo, 1], centroides[grupo, 0])
+                melhor = (float(x), float(y), math.atan2(fy - y, fx - x))
+                menor_custo = custo
+        return melhor

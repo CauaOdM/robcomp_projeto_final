@@ -1,0 +1,58 @@
+"""Ação de navegação no frame map, executada pelo Nav2."""
+
+import math
+
+from action_msgs.msg import GoalStatus
+from nav2_msgs.action import NavigateToPose
+from rclpy.action import ActionClient
+from rclpy.node import Node
+
+
+class Navegacao(Node):
+    def __init__(self):
+        super().__init__('navegacao_node')
+        self.cliente = ActionClient(self, NavigateToPose, '/navigate_to_pose')
+        self.robot_state = 'done'
+        self.sucesso = False
+        self.goal_handle = None
+        self.cancelar_solicitado = False
+
+    def reset(self, destino):
+        if self.robot_state != 'done':
+            return
+        self.sucesso = False
+        self.goal_handle = None
+        self.cancelar_solicitado = False
+        self.robot_state = 'enviando'
+        goal = NavigateToPose.Goal()
+        goal.pose.header.frame_id = 'map'
+        goal.pose.header.stamp = self.get_clock().now().to_msg()
+        goal.pose.pose.position.x = float(destino[0])
+        goal.pose.pose.position.y = float(destino[1])
+        goal.pose.pose.orientation.z = math.sin(destino[2] / 2.0)
+        goal.pose.pose.orientation.w = math.cos(destino[2] / 2.0)
+        futuro = self.cliente.send_goal_async(goal)
+        futuro.add_done_callback(self.receber_goal)
+
+    def receber_goal(self, futuro):
+        self.goal_handle = futuro.result()
+        if not self.goal_handle.accepted:
+            self.robot_state = 'done'
+            return
+        self.robot_state = 'navegando'
+        resultado = self.goal_handle.get_result_async()
+        resultado.add_done_callback(self.receber_resultado)
+        if self.cancelar_solicitado:
+            self.stop()
+
+    def receber_resultado(self, futuro):
+        self.sucesso = futuro.result().status == GoalStatus.STATUS_SUCCEEDED
+        self.robot_state = 'done'
+        self.goal_handle = None
+
+    def stop(self):
+        # O resultado terminal, e não a solicitação de cancelamento, libera a ação.
+        self.cancelar_solicitado = True
+        if self.goal_handle is not None and self.robot_state == 'navegando':
+            self.robot_state = 'cancelando'
+            self.goal_handle.cancel_goal_async()
