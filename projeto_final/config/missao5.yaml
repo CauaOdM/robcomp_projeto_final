@@ -1,3 +1,8 @@
+projeto_node:
+  ros__parameters:
+    # Cartographer e Nav2 são iniciados pelo próprio comando ros2 run.
+    iniciar_infraestrutura: true
+
 explorador_node:
   ros__parameters:
     # Raio que envolve o robô com a garra recolhida, incluindo a margem de segurança.

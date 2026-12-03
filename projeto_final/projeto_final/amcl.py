@@ -1,233 +1,104 @@
+"""Ponte de pose do SLAM; o nome AMCL foi mantido por compatibilidade com o curso.
+
+Compõe map -> odom com a odometria no instante em que ela foi medida.
+Não executa o algoritmo AMCL e não publica transformações em /tf.
+"""
+
 import math
-import numpy as np
 
 import rclpy
-from rclpy.node import Node
-from rclpy.qos import (
-    QoSProfile,
-    ReliabilityPolicy,
-    DurabilityPolicy,
-    HistoryPolicy,
-)
-
-from nav_msgs.msg import Odometry
-from tf2_msgs.msg import TFMessage
 from geometry_msgs.msg import PoseWithCovarianceStamped
+from nav_msgs.msg import Odometry
+from rclpy.executors import ExternalShutdownException
+from rclpy.node import Node
+from rclpy.qos import qos_profile_sensor_data
+from rclpy.time import Time
+from tf2_ros import Buffer, TransformException, TransformListener
+
+
+def yaw_quaternion(q):
+    return math.atan2(2.0 * (q.w * q.z + q.x * q.y),
+                      1.0 - 2.0 * (q.y * q.y + q.z * q.z))
 
 
 class AMCL(Node):
-    def __init__(self):
+    def __init__(self, topico_pose='/amcl_pose'):
         super().__init__('amcl_manual_pose_reader')
-
-        # Pose final no frame map
-        self.x = 0.0
-        self.y = 0.0
-        self.yaw = 0.0
-
-        # Pose no frame odom
-        self.odom_x = 0.0
-        self.odom_y = 0.0
-        self.odom_yaw = 0.0
-
-        self.has_odom = False
+        self.odom = None
         self.pose_ready = False
-
-        # QoS para /odom
-        odom_qos = QoSProfile(
-            reliability=ReliabilityPolicy.BEST_EFFORT,
-            history=HistoryPolicy.KEEP_LAST,
-            depth=10,
-            durability=DurabilityPolicy.VOLATILE,
-        )
-
-        # QoS para /tf
-        tf_qos = QoSProfile(
-            reliability=ReliabilityPolicy.BEST_EFFORT,
-            history=HistoryPolicy.KEEP_LAST,
-            depth=100,
-            durability=DurabilityPolicy.VOLATILE,
-        )
-
-        # Subscribers
+        self.tf_buffer = Buffer()
+        self.tf_listener = TransformListener(self.tf_buffer, self)
         self.odom_subscription = self.create_subscription(
-            Odometry,
-            '/odom',
-            self.odom_callback,
-            odom_qos,
+            Odometry, '/odom', self.odom_callback, qos_profile_sensor_data
         )
-
-        self.tf_subscription = self.create_subscription(
-            TFMessage,
-            '/tf',
-            self.tf_callback,
-            tf_qos,
-        )
-
-        # Publisher da pose estimada no mapa
         self.amcl_pose_publisher = self.create_publisher(
-            PoseWithCovarianceStamped,
-            '/amcl_pose',
-            10,
+            PoseWithCovarianceStamped, topico_pose, 10
         )
+        self.timer = self.create_timer(0.1, self.atualizar_pose)
+        self.get_logger().info('Aguardando /odom e TF map -> odom sincronizados.')
 
-        self.get_logger().info('Waiting for /odom and map -> odom transform...')
+    def odom_callback(self, msg):
+        self.odom = msg
 
-    def normalize_angle(self, angle):
-        return math.atan2(math.sin(angle), math.cos(angle))
-
-    def euler_from_quaternion(self, quaternion: list):
-        """
-        Converts quaternion [x, y, z, w] to roll, pitch, yaw.
-        """
-        x, y, z, w = quaternion
-
-        sinr_cosp = 2.0 * (w * x + y * z)
-        cosr_cosp = 1.0 - 2.0 * (x * x + y * y)
-        roll = np.arctan2(sinr_cosp, cosr_cosp)
-
-        sinp = 2.0 * (w * y - z * x)
-        sinp = np.clip(sinp, -1.0, 1.0)
-        pitch = np.arcsin(sinp)
-
-        siny_cosp = 2.0 * (w * z + x * y)
-        cosy_cosp = 1.0 - 2.0 * (y * y + z * z)
-        yaw = np.arctan2(siny_cosp, cosy_cosp)
-
-        return roll, pitch, yaw
-
-    def quaternion_from_yaw(self, yaw):
-        """
-        Converte yaw em quaternion para movimento 2D no plano XY.
-        """
-        qz = math.sin(yaw / 2.0)
-        qw = math.cos(yaw / 2.0)
-
-        return 0.0, 0.0, qz, qw
-
-    def odom_callback(self, msg: Odometry):
-        """
-        Lê a pose do robô no frame odom.
-        Normalmente: odom -> base_link.
-        """
-        self.odom_x = msg.pose.pose.position.x
-        self.odom_y = msg.pose.pose.position.y
-
-        orientation_q = msg.pose.pose.orientation
-
-        _, _, self.odom_yaw = self.euler_from_quaternion([
-            orientation_q.x,
-            orientation_q.y,
-            orientation_q.z,
-            orientation_q.w,
-        ])
-
-        self.has_odom = True
-
-    def tf_callback(self, msg: TFMessage):
-        """
-        Procura o transform map -> odom e compõe com odom -> base_link.
-
-        Resultado:
-            self.x, self.y, self.yaw no frame map.
-
-        Depois publica em /amcl_pose.
-        """
-        if not self.has_odom:
+    def atualizar_pose(self):
+        self.pose_ready = False
+        if self.odom is None:
+            return
+        instante = Time.from_msg(self.odom.header.stamp)
+        atraso = (self.get_clock().now() - instante).nanoseconds / 1e9
+        if atraso > 1.0 or atraso < -0.2:
+            self.get_logger().warning(
+                f'/odom fora da janela de tempo: agora - header.stamp = {atraso:.2f} s. '
+                'Confira a sincronizacao dos relogios do PC e do robo e use_sim_time.',
+                throttle_duration_sec=5.0,
+            )
             return
 
-        for tf in msg.transforms:
-            parent_frame = tf.header.frame_id.lstrip('/')
-            child_frame = tf.child_frame_id.lstrip('/')
+        frame_odom = self.odom.header.frame_id.lstrip('/')
+        try:
+            transformacao = self.tf_buffer.lookup_transform('map', frame_odom, instante)
+        except TransformException as erro:
+            self.get_logger().warning(
+                f'Aguardando TF map -> {frame_odom} no instante da odometria: {erro}',
+                throttle_duration_sec=5.0,
+            )
+            return
 
-            # Queremos especificamente map -> odom
-            if parent_frame != 'map' or child_frame != 'odom':
-                continue
+        transformacao = transformacao.transform
+        yaw_mapa = yaw_quaternion(transformacao.rotation)
+        pose_odom = self.odom.pose.pose
+        x, y = pose_odom.position.x, pose_odom.position.y
+        self.x = transformacao.translation.x + x * math.cos(yaw_mapa) - y * math.sin(yaw_mapa)
+        self.y = transformacao.translation.y + x * math.sin(yaw_mapa) + y * math.cos(yaw_mapa)
+        yaw = yaw_mapa + yaw_quaternion(pose_odom.orientation)
+        self.yaw = math.atan2(math.sin(yaw), math.cos(yaw))
 
-            try:
-                # Transformação map -> odom
-                map_to_odom_x = tf.transform.translation.x
-                map_to_odom_y = tf.transform.translation.y
-
-                orientation_q = tf.transform.rotation
-
-                _, _, map_to_odom_yaw = self.euler_from_quaternion([
-                    orientation_q.x,
-                    orientation_q.y,
-                    orientation_q.z,
-                    orientation_q.w,
-                ])
-
-                # Rotaciona a posição da odometria para o frame map
-                rotated_odom_x = (
-                    self.odom_x * math.cos(map_to_odom_yaw)
-                    - self.odom_y * math.sin(map_to_odom_yaw)
-                )
-
-                rotated_odom_y = (
-                    self.odom_x * math.sin(map_to_odom_yaw)
-                    + self.odom_y * math.cos(map_to_odom_yaw)
-                )
-
-                # Pose final do robô no mapa
-                self.x = map_to_odom_x + rotated_odom_x
-                self.y = map_to_odom_y + rotated_odom_y
-                self.yaw = self.normalize_angle(map_to_odom_yaw + self.odom_yaw)
-
-                self.pose_ready = True
-
-                self.publish_amcl_pose()
-
-                self.get_logger().debug(
-                    f'Published /amcl_pose: '
-                    f'x={self.x:.2f}, y={self.y:.2f}, yaw={self.yaw:.2f} rad'
-                )
-
-            except Exception as e:
-                self.get_logger().error(f'Error in tf_callback: {e}')
-
-    def publish_amcl_pose(self):
-        """
-        Publica a pose estimada no frame map no tópico /amcl_pose.
-        """
         msg = PoseWithCovarianceStamped()
-
-        msg.header.stamp = self.get_clock().now().to_msg()
+        # Preserva o instante da medição; uma pose antiga não vira uma pose atual.
+        msg.header.stamp = self.odom.header.stamp
         msg.header.frame_id = 'map'
-
         msg.pose.pose.position.x = self.x
         msg.pose.pose.position.y = self.y
-        msg.pose.pose.position.z = 0.0
-
-        qx, qy, qz, qw = self.quaternion_from_yaw(self.yaw)
-
-        msg.pose.pose.orientation.x = qx
-        msg.pose.pose.orientation.y = qy
-        msg.pose.pose.orientation.z = qz
-        msg.pose.pose.orientation.w = qw
-
-        # Covariância placeholder.
-        # Ordem: x, y, z, roll, pitch, yaw em uma matriz 6x6 achatada.
-        msg.pose.covariance = [0.0] * 36
-
-        msg.pose.covariance[0] = 0.05   # variância em x
-        msg.pose.covariance[7] = 0.05   # variância em y
-        msg.pose.covariance[35] = 0.10  # variância em yaw
-
+        msg.pose.pose.orientation.z = math.sin(self.yaw / 2.0)
+        msg.pose.pose.orientation.w = math.cos(self.yaw / 2.0)
+        # Valores didáticos do auxiliar do curso, sem estimativa de incerteza.
+        msg.pose.covariance[0] = msg.pose.covariance[7] = 0.05
+        msg.pose.covariance[35] = 0.10
         self.amcl_pose_publisher.publish(msg)
+        self.pose_ready = True
 
 
 def main(args=None):
     rclpy.init(args=args)
-
     node = AMCL()
-
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == '__main__':
