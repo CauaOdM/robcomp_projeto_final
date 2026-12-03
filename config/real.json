@@ -1,0 +1,132 @@
+{
+  "profile_name": "real",
+  "use_sim_time": false,
+  "topics": {
+    "camera_compressed": "/camera/image_raw/compressed",
+    "cmd_vel": "/cmd_vel",
+    "scan": "/scan",
+    "odom": "/odom",
+    "tag_list": "/tag_list",
+    "map": "/map",
+    "amcl_pose": "/amcl_pose",
+    "map_pose": "/map_pose",
+    "ombro_cmd": "/joint1_position_controller/command",
+    "garra_cmd": "/joint2_position_controller/command"
+  },
+  "frames": {
+    "map_frame": "map",
+    "odom_frame": "odom",
+    "base_frame": "base_link"
+  },
+  "tags": {
+    "entry_tag_id": 200,
+    "exit_tag_id": 100,
+    "target_tag_id": null,
+    "target_creeper_id": null,
+    "target_creeper_color": null,
+    "timeout_s": 1.0,
+    "entry_trigger_dist_m": 0.65,
+    "exit_reach_dist_m": 0.45,
+    "camera_hfov_deg": 62.2,
+    "camera_offset_x_m": 0.06,
+    "max_projection_dist_m": 2.5,
+    "min_observations_confirm": 2
+  },
+  "vision": {
+    "yellow_low": [18, 80, 60],
+    "yellow_high": [38, 255, 255],
+    "line_roi_y_start": 0.6,
+    "line_min_area_px": 100.0,
+    "line_kernel": 5,
+    "creeper_hsv": {
+      "red": [
+        [[0, 165, 120], [3, 255, 255]],
+        [[162, 130, 100], [179, 255, 255]]
+      ],
+      "green": [
+        [[45, 45, 40], [92, 255, 255]]
+      ],
+      "blue": [
+        [[98, 60, 40], [122, 255, 255]]
+      ]
+    },
+    "creeper_min_area_rel": 0.015,
+    "creeper_kernel": 9,
+    "creeper_tag_max_dx_rel": 0.3,
+    "image_timeout_s": 1.0
+  },
+  "line_follower": {
+    "kp_angular": 0.7,
+    "linear_vel": 0.05,
+    "angular_max": 0.5,
+    "recovery_angular_vel": 0.25,
+    "recovery_linear_vel": 0.0,
+    "loss_timeout_s": 20.0,
+    "entry_advance_m": 0.45,
+    "entry_advance_vel": 0.08,
+    "return_min_travel_m": 0.8,
+    "initial_region_radius_m": 0.35,
+    "return_line_lost_stop_s": 1.8
+  },
+  "goto": {
+    "kp_linear": 0.5,
+    "kp_angular": 1.5,
+    "vel_max": 0.1,
+    "vel_min": 0.03,
+    "angular_max": 0.4,
+    "dist_tolerance_m": 0.06,
+    "waypoint_tolerance_m": 0.1,
+    "angular_tolerance_deg": 5.0,
+    "realign_angle_deg": 20.0
+  },
+  "creeper_collect": {
+    "kp_angular": 0.4,
+    "angular_max": 0.5,
+    "center_error_tol": 0.05,
+    "approach_vel": 0.04,
+    "final_trigger_dist_m": 0.4,
+    "final_advance_m": 0.32,
+    "final_advance_vel": 0.03,
+    "search_angular_vel": 0.15,
+    "lost_target_timeout_s": 4.0,
+    "laser_min_front_m": 0.09
+  },
+  "gripper": {
+    "delay_s": 2.0,
+    "ombro_cima": 1.5,
+    "ombro_baixo": -0.25,
+    "ombro_frente": 0.0,
+    "garra_abrir": -1.0,
+    "garra_fechar": 0.0,
+    "delivery_backup_m": 0.22,
+    "delivery_backup_vel": 0.05
+  },
+  "laser": {
+    "front_half_angle_deg": 18.0,
+    "side_half_angle_deg": 20.0,
+    "stop_dist_m": 0.2,
+    "slow_dist_m": 0.38,
+    "avoid_angular_vel": 0.35,
+    "max_range_fallback_m": 10.0
+  },
+  "exploration": {
+    "robot_radius_m": 0.12,
+    "safety_margin_m": 0.09,
+    "soft_inflation_m": 0.28,
+    "occupied_threshold": 50,
+    "min_frontier_cells": 6,
+    "frontier_blacklist_radius_m": 0.25,
+    "replan_period_s": 1.5,
+    "stuck_window_s": 6.0,
+    "stuck_min_progress_m": 0.08,
+    "recovery_backup_s": 1.0,
+    "recovery_turn_s": 1.5,
+    "initial_spin_deg": 360.0,
+    "initial_spin_vel": 0.3,
+    "exit_line_confirm_frames": 4,
+    "exit_advance_m": 0.45
+  },
+  "control_dt_s": 0.1,
+  "odom_timeout_s": 1.0,
+  "report_output_path": "apriltag_report.json"
+}

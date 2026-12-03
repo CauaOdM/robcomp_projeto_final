@@ -23,7 +23,7 @@ def test_sim_and_real_profiles_preserve_aps_parameters():
     sim_cfg = load_project_config('sim')
 
     assert real_cfg.use_sim_time is False
-    assert real_cfg.topics.camera_compressed == '/image_raw/compressed'
+    assert real_cfg.topics.camera_compressed == '/camera/image_raw/compressed'
     assert sim_cfg.use_sim_time is True
     assert sim_cfg.topics.camera_compressed == '/camera/image_raw/compressed'
 
@@ -41,7 +41,7 @@ def test_sim_and_real_profiles_preserve_aps_parameters():
     assert math.isclose(real_cfg.line_follower.kp_angular, 0.7)
     assert math.isclose(real_cfg.line_follower.linear_vel, 0.05)
     assert math.isclose(real_cfg.creeper_collect.final_trigger_dist_m, 0.40)
-    assert math.isclose(real_cfg.creeper_collect.final_advance_m, 0.28)
+    assert math.isclose(real_cfg.creeper_collect.final_advance_m, 0.32)
     assert math.isclose(real_cfg.creeper_collect.final_advance_vel, 0.03)
     assert math.isclose(real_cfg.goto.kp_linear, 0.5)
     assert math.isclose(real_cfg.goto.kp_angular, 1.5)

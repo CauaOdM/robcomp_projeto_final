@@ -1,0 +1,12 @@
+{
+  "description": "Coordenadas no frame 'map' para o labirinto conhecido (Missões 1, 2 e 4). Grave com 'ros2 run projeto_final gravar_pontos'.",
+  "initial_region_center": [0.0, 0.0],
+  "initial_region_radius_m": 0.35,
+  "maze_entry_pose": [1.0, 0.0],
+  "maze_exit_pose": [3.0, 2.0],
+  "waypoints_entry_to_exit": [],
+  "waypoints_entry_to_creeper": [],
+  "creeper_approach_pose": [2.2, 0.8],
+  "waypoints_creeper_to_exit": [],
+  "exit_heading_deg": 0.0
+}
