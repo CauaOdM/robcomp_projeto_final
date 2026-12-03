@@ -150,3 +150,48 @@ class OccupancyCostmap:
                 visited.add((nx, ny))
                 queue.append((nx, ny, dist + 1))
         return None
+
+    def with_virtual_wall(
+        self,
+        p1_xy: Tuple[float, float],
+        p2_xy: Tuple[float, float],
+        thickness_cells: int = 1,
+    ) -> 'OccupancyCostmap':
+        """Retorna novo OccupancyCostmap com um muro virtual ocupado entre p1_xy e p2_xy."""
+        grid = self.raw_grid.copy()
+        x0, y0 = self.world_to_grid(p1_xy[0], p1_xy[1])
+        x1, y1 = self.world_to_grid(p2_xy[0], p2_xy[1])
+
+        dx = abs(x1 - x0)
+        dy = abs(y1 - y0)
+        sx = 1 if x0 < x1 else -1
+        sy = 1 if y0 < y1 else -1
+        err = dx - dy
+        cx, cy = x0, y0
+
+        while True:
+            for oy in range(-thickness_cells, thickness_cells + 1):
+                for ox in range(-thickness_cells, thickness_cells + 1):
+                    gx, gy = cx + ox, cy + oy
+                    if self.in_bounds(gx, gy):
+                        grid[gy, gx] = 100
+            if cx == x1 and cy == y1:
+                break
+            e2 = 2 * err
+            if e2 > -dy:
+                err -= dy
+                cx += sx
+            if e2 < dx:
+                err += dx
+                cy += sy
+
+        return OccupancyCostmap(
+            raw_grid=grid,
+            resolution=self.resolution,
+            origin_x=self.origin_x,
+            origin_y=self.origin_y,
+            occupied_threshold=self.occupied_threshold,
+            lethal_radius_m=self.lethal_radius_m,
+            soft_radius_m=self.soft_radius_m,
+            soft_cost_weight=self.soft_cost_weight,
+        )

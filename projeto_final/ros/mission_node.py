@@ -127,7 +127,7 @@ class MissionNode(Node):
         map_qos = QoSProfile(
             depth=1,
             reliability=ReliabilityPolicy.RELIABLE,
-            durability=DurabilityPolicy.TRANSIENT_LOCAL,
+            durability=DurabilityPolicy.VOLATILE,
         )
 
         self.image_sub = self.create_subscription(
@@ -315,9 +315,10 @@ class MissionNode(Node):
 
         cmd = self.sm.step(snap)
 
-        if cmd.state_name != self._last_logged_state:
+        log_key = f'{cmd.state_name}|{cmd.status_message.split("(")[0].strip()}'
+        if log_key != self._last_logged_state:
             self.get_logger().info(f'[{cmd.state_name}] {cmd.status_message}')
-            self._last_logged_state = cmd.state_name
+            self._last_logged_state = log_key
 
         if cmd.gripper_actions:
             self.stop_robot()

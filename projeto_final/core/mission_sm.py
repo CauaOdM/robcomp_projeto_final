@@ -123,6 +123,9 @@ class MissionStateMachine:
         self._return_to_state_after_collect: str = 'DONE'
 
         # Estado de exploração desconhecida
+        self._entrance_pose: Optional[Pose2D] = None
+        self._explore_traveled_m: float = 0.0
+        self._explore_prev_odom: Optional[Tuple[float, float]] = None
         self._spin_accum_rad: float = 0.0
         self._spin_prev_yaw: Optional[float] = None
         self._current_frontier: Optional[FrontierCluster] = None
@@ -324,11 +327,11 @@ class MissionStateMachine:
 
         # ---- 1. RECORD_START (Missões 4 e 9) ----
         if self.state == 'RECORD_START':
-            pose = self._active_pose(snap)
+            pose = snap.pose_map
             if pose is None:
                 return MissionCommand(
                     state_name=self.state,
-                    status_message='Aguardando pose inicial para registrar região inicial...',
+                    status_message='Aguardando pose no frame map (AMCL/Cartographer) para registrar região inicial...',
                 )
             self.initial_region_pose = pose
             self.line_ctrl.reset(default_turn_sign=-1.0)
@@ -555,12 +558,15 @@ class MissionStateMachine:
             if early is not None:
                 return early
 
-            pose = self._active_pose(snap)
+            pose = snap.pose_map
             if pose is None:
                 return MissionCommand(
                     state_name=self.state,
-                    status_message='Aguardando pose SLAM/odom para varredura inicial...',
+                    status_message='Aguardando pose no frame map (Cartographer) para varredura inicial...',
                 )
+
+            if self._entrance_pose is None and self.mission in ('m5', 'm6', 'm7', 'm9'):
+                self._entrance_pose = pose
 
             if self._spin_prev_yaw is None:
                 self._spin_prev_yaw = pose.yaw
@@ -592,16 +598,24 @@ class MissionStateMachine:
 
         # ---- 7. EXPLORAÇÃO AUTÔNOMA POR FRONTEIRAS (Missões 5..9) ----
         if self.state == 'EXPLORE_UNKNOWN':
+            if snap.pose_odom is not None:
+                cur_odom = (snap.pose_odom.x, snap.pose_odom.y)
+                if self._explore_prev_odom is not None:
+                    self._explore_traveled_m += distance_2d(cur_odom, self._explore_prev_odom)
+                self._explore_prev_odom = cur_odom
+
             trigger = self._check_unknown_maze_triggers(snap, creeper_matches, exit_tag)
             if trigger is not None:
                 return trigger
 
-            pose = self._active_pose(snap)
+            pose = snap.pose_map
             if pose is None or snap.costmap is None:
                 return MissionCommand(
                     state_name=self.state,
-                    status_message='Aguardando pose e /map do Cartographer...',
+                    status_message='Aguardando pose map e /map do Cartographer...',
                 )
+            if self._entrance_pose is None and self.mission in ('m5', 'm6', 'm7', 'm9'):
+                self._entrance_pose = pose
 
             need_plan = (
                 self.path_ctrl.is_done
@@ -609,8 +623,9 @@ class MissionStateMachine:
             )
             if need_plan:
                 ecfg = self.cfg.exploration
+                explore_costmap = self._costmap_with_entrance_wall(snap.costmap)
                 cluster, path = select_best_frontier(
-                    costmap=snap.costmap,
+                    costmap=explore_costmap,
                     robot_xy=(pose.x, pose.y),
                     blacklist=self._frontier_blacklist,
                     blacklist_radius_m=ecfg.frontier_blacklist_radius_m,
@@ -978,6 +993,21 @@ class MissionStateMachine:
         self._last_plan_s = -1e9
         self.path_ctrl.set_path([], snap.now_s)
 
+    def _costmap_with_entrance_wall(self, costmap: OccupancyCostmap) -> OccupancyCostmap:
+        """Fecha a entrada com um muro virtual atrás da pose inicial para não sair pelo lado errado."""
+        if self._entrance_pose is None or self.mission not in ('m5', 'm6', 'm7', 'm9'):
+            return costmap
+        ep = self._entrance_pose
+        back_dist = 0.35
+        half_width = 0.55
+        cx = ep.x - back_dist * math.cos(ep.yaw)
+        cy = ep.y - back_dist * math.sin(ep.yaw)
+        nx = -math.sin(ep.yaw)
+        ny = math.cos(ep.yaw)
+        p1 = (cx - half_width * nx, cy - half_width * ny)
+        p2 = (cx + half_width * nx, cy + half_width * ny)
+        return costmap.with_virtual_wall(p1, p2, thickness_cells=1)
+
     def _check_unknown_maze_triggers(
         self,
         snap: SensorSnapshot,
@@ -1030,7 +1060,24 @@ class MissionStateMachine:
                 )
 
             # Detecção secundária: linha amarela de volta visível de forma persistente na saída
-            if snap.line.found:
+            # Ignora durante INITIAL_SCAN, perto da entrada ou antes de realmente explorar o labirinto
+            pose = snap.pose_map
+            entry_tag_visible = any(t.tag_id == self.cfg.tags.entry_tag_id for t in snap.tags)
+            far_from_entrance = (
+                self._entrance_pose is None
+                or (
+                    pose is not None
+                    and distance_2d((pose.x, pose.y), (self._entrance_pose.x, self._entrance_pose.y)) >= 1.5
+                )
+            )
+            explored_enough = self._explore_traveled_m >= 1.5
+            if (
+                snap.line.found
+                and self.state != 'INITIAL_SCAN'
+                and not entry_tag_visible
+                and far_from_entrance
+                and explored_enough
+            ):
                 self._exit_line_frames += 1
                 if self._exit_line_frames >= self.cfg.exploration.exit_line_confirm_frames:
                     if self.mission == 'm5':
