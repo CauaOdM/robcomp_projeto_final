@@ -1,56 +1,87 @@
-# Projeto Final de Robótica Computacional
+# Projeto Final — Missões de Navegação e Resgate (`projeto_final`)
 
-**Cauã Oliveira de Moraes Sarraf Ferri** — cauaomsf@al.insper.edu.br
+Projeto da disciplina **Robótica Computacional — Insper** ([Enunciado oficial](https://insper.github.io/robotica-computacional/projeto/enunciado/)).
 
-**João Victor Santos da Cruz** — joaovcs1@al.insper.edu.br
+## Integrantes do Grupo
 
-Leia [ARQUITETURA.md](ARQUITETURA.md) para a auditoria dos arquivos originais, os frames, as transições, as heurísticas e as limitações das missões 5–9.
+- **[PREENCHER: Nome Completo Integrante 1]** (`@usuario1`)
+- **[PREENCHER: Nome Completo Integrante 2]** (`@usuario2`)
+- **[PREENCHER: Nome Completo Integrante 3]** (`@usuario3`)
+- **[PREENCHER: Nome Completo Integrante 4]** (`@usuario4`)
 
-O [relatório técnico das missões 1–4](Relatorio_Tecnico_Robcomp.pdf) está na raiz do repositório. Para gerá-lo novamente, execute `python3 relatorio/gerar_relatorio.py` com ReportLab, Matplotlib, NumPy, Pillow e as fontes Lato e DejaVu instalados.
+---
 
-## Pacote e preparação
+## Documentação
 
-O pacote ROS 2 desta árvore é **`projeto_final`**. A cópia indicada em `~/Desktop/robcomp_projeto-main` se chama `entregavel_projeto` e não foi alterada. Após compilar no workspace ROS 2:
+- **Manual passo a passo (instalação, calibração, simulação, robô real e Gemini CLI):** [MANUAL_INSTRUCOES.md](MANUAL_INSTRUCOES.md)
+- **Relatório Técnico:** [RELATORIO_TECNICO_TEMPLATE.md](RELATORIO_TECNICO_TEMPLATE.md)
+
+---
+
+## Estrutura do Pacote ROS 2 (`projeto_final`)
+
+```text
+projeto_final/
+├── config/
+│   ├── sim.json                  # Perfil Gazebo (pista-26B, /camera/image_raw/compressed)
+│   ├── real.json                 # Perfil TurtleBot3 real (/image_raw/compressed, params das APS)
+│   └── known_maze.json           # Coordenadas gravadas no labirinto conhecido (Missões 1, 2 e 4)
+├── launch/
+│   └── mission.launch.py         # Launch parametrizado para todas as missões
+├── projeto_final/
+│   ├── core/                     # Lógica pura Python/NumPy (testável sem ROS 2 via pytest)
+│   │   ├── config.py             # Carregamento tipado dos perfis sim/real
+│   │   ├── geometry.py           # Pose2D, ângulos, TF planar e projeção AprilTag -> map
+│   │   ├── laser.py              # Setores LiDAR e camada anticolisão reativa
+│   │   ├── vision.py             # Linha amarela, creepers HSV e associação Tag-Creeper
+│   │   ├── costmap.py            # OccupancyGrid com inflação letal e custo suave
+│   │   ├── planner.py            # A* 8-conectado + suavização Bresenham
+│   │   ├── frontier.py           # Exploração autônoma por fronteiras + blacklist
+│   │   ├── controllers.py        # Segue-linha, GoTo, PathFollower e Coleta de Creeper
+│   │   └── mission_sm.py         # Máquina de estados unificada das Missões 1 a 9
+│   ├── ros/                      # Adaptadores ROS 2
+│   │   ├── pose_provider.py      # Pose unificada (TF map->base_link, /amcl_pose, /odom)
+│   │   ├── gripper.py            # Controle seguro da garra (zera Twist antes de atuar)
+│   │   └── mission_node.py       # Nó coordenador único (publisher exclusivo de /cmd_vel)
+│   └── tools/
+│       ├── record_waypoints.py   # Utilitário 'gravar_pontos' para known_maze.json
+│       └── calibrate_hsv.py      # Utilitário 'calibrar_hsv' para ajuste rápido no laboratório
+├── tests/                        # Suíte pytest (unitários + simulações E2E Missões 1..9)
+├── MANUAL_INSTRUCOES.md
+├── RELATORIO_TECNICO_TEMPLATE.md
+├── package.xml
+├── setup.cfg
+└── setup.py
+```
+
+---
+
+## Quadro de Missões, Código e Vídeos Comprobatórios (YouTube)
+
+> **Importante:** Não adicione arquivos de vídeo ao Git — preencha apenas os links públicos/não-listados do YouTube abaixo após gravar no robô real.
+
+| Parte | Missão | Pontos | Comando de Execução (Robô Real) | Módulos Principais | Link do Vídeo (YouTube) |
+|---|---|---:|---|---|---|
+| 1 — Conhecido | **1** — Atravessar o labirinto | 1,0 | `ros2 launch projeto_final mission.launch.py mission:=m1 robot_mode:=real use_sim_time:=false` | `mission_sm.py`, `controllers.py` (`GoToController`, `PathFollowerController`) | `[INSERIR LINK]` |
+| 1 — Conhecido | **2** — Buscar o creeper | 1,0 | `ros2 launch projeto_final mission.launch.py mission:=m2 robot_mode:=real use_sim_time:=false` | `mission_sm.py`, `vision.py`, `controllers.py` (`CreeperCollectController`), `gripper.py` | `[INSERIR LINK]` |
+| 1 — Conhecido | **3** — Seguir as linhas (ida e volta) | 1,0 | `mission:=m3_ida` e `mission:=m3_volta` | `vision.py`, `controllers.py` (`LineFollowerController`) | `[INSERIR LINK]` |
+| 1 — Conhecido | **4** — Expedição conhecida | 1,0 | `ros2 launch projeto_final mission.launch.py mission:=m4 robot_mode:=real use_sim_time:=false` | `mission_sm.py`, `pose_provider.py`, `gripper.py`, `controllers.py` | `[INSERIR LINK]` |
+| 2 — Desconhecido | **5** — Explorar e encontrar saída | 1,0 | `ros2 launch projeto_final mission.launch.py mission:=m5 robot_mode:=real use_sim_time:=false` | `costmap.py`, `frontier.py`, `planner.py` (A*), `laser.py` | `[INSERIR LINK]` |
+| 2 — Desconhecido | **6** — Encontrar o creeper | 1,0 | `ros2 launch projeto_final mission.launch.py mission:=m6 robot_mode:=real use_sim_time:=false` | `frontier.py`, `planner.py`, `vision.py`, `controllers.py` | `[INSERIR LINK]` |
+| 2 — Desconhecido | **7** — Encontrar o AprilTag | 1,0 | `ros2 launch projeto_final mission.launch.py mission:=m7 robot_mode:=real use_sim_time:=false` | `frontier.py`, `vision.py`, `geometry.py` (`project_tag_to_map`, `TagPositionEstimator`) | `[INSERIR LINK]` |
+| 2 — Desconhecido | **8** — Resgatar e retornar | 1,0 | `ros2 launch projeto_final mission.launch.py mission:=m8 robot_mode:=real use_sim_time:=false` | `frontier.py`, `planner.py`, `controllers.py`, `gripper.py` | `[INSERIR LINK]` |
+| 2 — Desconhecido | **9** — Expedição completa | 2,0 | `ros2 launch projeto_final mission.launch.py mission:=m9 robot_mode:=real use_sim_time:=false` | Todos os módulos (`mission_sm.py` integrado) | `[INSERIR LINK]` |
+
+---
+
+## Verificação Rápida
 
 ```bash
+# Testes automatizados (Windows ou Linux)
+pytest tests -v
+
+# Build no Linux ROS 2
 cd ~/colcon_ws
 colcon build --packages-select projeto_final --symlink-install
 source install/setup.bash
 ```
-
-Inicie os drivers do TurtleBot3, câmera, LiDAR, detector de AprilTag, controladores da garra e TF do robô antes das missões. Ajuste `use_sim_time` de todos os nós ao relógio utilizado.
-
-## Mapa conhecido: missões 1 a 4
-
-Inicie mapa salvo e AMCL real pelo Nav2. O AMCL publica `map→odom`; a ponte abaixo compõe esse TF com `/odom` e publica a pose contínua em `/map_pose` para o GoTo e para a máquina:
-
-```bash
-ros2 launch turtlebot3_navigation2 navigation2.launch.py \
-  use_sim_time:=false map:=$HOME/colcon_ws/src/robcomp_projeto_final/mapas/map.yaml
-ros2 run projeto_final amcl --ros-args -p use_sim_time:=false
-ros2 run projeto_final missao4 --ros-args -p use_sim_time:=false
-```
-
-Use terminais separados para cada comando. Na simulação, use `true` em todos. Execute apenas **uma** missão por vez. As entradas `missao1`, `missao2`, `missao3` (`-p modo:=ida` ou `volta`) e `missao4` continuam disponíveis. Missões 1 e 2 preservam uma lista de pontos do protótipo; missão 4 preserva a lista da expedição. Esses pontos são absolutos no frame `map` e devem corresponder ao mapa/pista usados na prova. GoTo percorre os pontos sem planejamento entre eles; o Nav2 nesta configuração fornece mapa e AMCL, mas não recebe goals da missão conhecida.
-
-Missão 4 executa linha de ida, pontos do labirinto, coleta após o quinto ponto, pontos restantes, linha de volta e entrega na região inicial. A coleta seleciona automaticamente uma tag de ID 0–99, ou usa `-p id_tag:=11` no comando `missao4` para escolher um ID específico. A janela de câmera é opcional (`mostrar_imagem`) e desativada por padrão.
-
-## Mapa desconhecido: exploração por fronteiras
-
-O launch inicia Cartographer, Nav2 de navegação **sem AMCL**, ponte `/map_pose` e exploração:
-
-```bash
-ros2 launch projeto_final exploracao.launch.py use_sim_time:=false
-```
-
-O driver e a odometria do robô já devem estar ativos. Coloque o robô dentro da entrada, apontando para dentro, antes de iniciar: a pose inicial define o muro virtual. `/map_explora` é o mapa com o muro que alimenta o costmap global do Nav2. `explora_labirinto.py` é apenas alias de `explora.py` e não deve ser lançado em paralelo. A detecção atual da saída é uma heurística geométrica da fachada, não uma detecção semântica garantida.
-
-## Verificação sem movimento do robô
-
-```bash
-cd ~/colcon_ws/src/robcomp_projeto_final
-PYTHONPATH=projeto_final:$PYTHONPATH python3 -B -m pytest -p no:cacheprovider \
-  projeto_final/test/test_geometry_explora.py -q
-```
-
-O build e esses testes verificam instalação, importação, geometria e heurísticas básicas. Eles não substituem validação no RViz e na pista, especialmente do espaço para a garra, dos parâmetros do costmap e da sequência de entrega.
