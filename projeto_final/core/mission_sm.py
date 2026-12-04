@@ -15,7 +15,11 @@ from projeto_final.core.controllers import (
     VelocityCommand,
 )
 from projeto_final.core.costmap import OccupancyCostmap
-from projeto_final.core.frontier import FrontierCluster, select_best_frontier
+from projeto_final.core.frontier import (
+    FrontierCluster,
+    select_best_frontier,
+    select_unvisited_goal,
+)
 from projeto_final.core.geometry import (
     Pose2D,
     TagEstimate,
@@ -127,11 +131,15 @@ class MissionStateMachine:
         # Estado de exploração desconhecida
         self._entrance_pose: Optional[Pose2D] = None
         self._exit_block_pose: Optional[Pose2D] = None
+        self._exit_spin_last_s: float = -1e9
         self._explore_traveled_m: float = 0.0
         self._explore_prev_odom: Optional[Tuple[float, float]] = None
         self._spin_accum_rad: float = 0.0
         self._spin_prev_yaw: Optional[float] = None
         self._current_frontier: Optional[FrontierCluster] = None
+        self._current_target_xy: Optional[Tuple[float, float]] = None
+        self._patrol_mode: bool = False
+        self._visited_points: List[Tuple[float, float]] = []
         self._frontier_blacklist: List[Tuple[float, float]] = []
         self._last_plan_s: float = -1e9
         self._recovery_phase: str = 'backup'
@@ -405,7 +413,9 @@ class MissionStateMachine:
                     ),
                 )
 
-            if blocked:
+            if not snap.image_fresh:
+                msg = 'Aguardando frames da câmera (/camera/image_raw/compressed)...'
+            elif blocked:
                 msg = 'Obstáculo no LiDAR durante linha de ida.'
             elif not snap.line.found:
                 msg = 'Linha de ida perdida (recuperando).'
@@ -618,6 +628,13 @@ class MissionStateMachine:
             if self._entrance_pose is None and self.mission in ('m5', 'm6', 'm7', 'm9'):
                 self._entrance_pose = pose
 
+            # Registra pontos fisicamente visitados para patrulhar salas quando o LiDAR já mapeou tudo
+            if (
+                not self._visited_points
+                or distance_2d((pose.x, pose.y), self._visited_points[-1]) >= 0.25
+            ):
+                self._visited_points.append((pose.x, pose.y))
+
             if self._spin_prev_yaw is None:
                 self._spin_prev_yaw = pose.yaw
             else:
@@ -648,6 +665,48 @@ class MissionStateMachine:
                 ),
             )
 
+        # ---- 6B. GIRO 360° NA TAG 100 SE AINDA NÃO ENCONTROU CREEPER E APRILTAG ----
+        if self.state == 'EXIT_SCAN_360':
+            # Durante o giro de 360°, se avistar o creeper ou concluir AprilTag + creeper, age na hora!
+            early = self._check_unknown_maze_triggers(snap, creeper_matches, exit_tag)
+            if early is not None:
+                return early
+
+            pose = self._active_pose(snap)
+            if pose is None:
+                return MissionCommand(
+                    state_name=self.state,
+                    status_message='Aguardando pose para giro 360° na Tag 100...',
+                )
+
+            if self._spin_prev_yaw is None:
+                self._spin_prev_yaw = pose.yaw
+            else:
+                delta = normalize_angle(pose.yaw - self._spin_prev_yaw)
+                self._spin_accum_rad += abs(delta)
+                self._spin_prev_yaw = pose.yaw
+
+            if self._spin_accum_rad >= 2.0 * math.pi:
+                self._exit_spin_last_s = snap.now_s
+                self.state = 'EXPLORE_UNKNOWN'
+                self._last_plan_s = -1e9
+                return MissionCommand(
+                    linear_x=0.0,
+                    angular_z=0.0,
+                    state_name=self.state,
+                    status_message='Giro 360° na Tag 100 concluído. Retornando à exploração interna.',
+                )
+
+            return MissionCommand(
+                linear_x=0.0,
+                angular_z=self.cfg.exploration.initial_spin_vel,
+                state_name=self.state,
+                status_message=(
+                    f'Tag 100 vista sem concluir objetivos — giro 360° '
+                    f'({math.degrees(self._spin_accum_rad):.0f}/360 graus).'
+                ),
+            )
+
         # ---- 7. EXPLORAÇÃO AUTÔNOMA POR FRONTEIRAS (Missões 5..9) ----
         if self.state == 'EXPLORE_UNKNOWN':
             if snap.pose_odom is not None:
@@ -668,6 +727,13 @@ class MissionStateMachine:
                 )
             if self._entrance_pose is None and self.mission in ('m5', 'm6', 'm7', 'm9'):
                 self._entrance_pose = pose
+
+            # Registra pontos fisicamente visitados para patrulhar salas quando o LiDAR já mapeou tudo
+            if (
+                not self._visited_points
+                or distance_2d((pose.x, pose.y), self._visited_points[-1]) >= 0.25
+            ):
+                self._visited_points.append((pose.x, pose.y))
 
             # Proteção ativa: impede o robô de voltar pela entrada (Tag 200) para fora do labirinto
             if (
@@ -735,6 +801,26 @@ class MissionStateMachine:
                     self._frontier_blacklist.append(self._current_frontier.target_xy)
                 self.path_ctrl.set_path([], snap.now_s)
                 self._last_plan_s = -1e9
+
+                # Faz um giro completo de 360° na Tag 100 (com cooldown de 15s) para procurar creeper/AprilTag
+                if (
+                    exit_tag is not None
+                    and exit_tag.distance <= exit_guard_dist
+                    and (snap.now_s - self._exit_spin_last_s) >= 15.0
+                ):
+                    self._spin_accum_rad = 0.0
+                    self._spin_prev_yaw = pose.yaw
+                    self.state = 'EXIT_SCAN_360'
+                    return MissionCommand(
+                        linear_x=0.0,
+                        angular_z=self.cfg.exploration.initial_spin_vel,
+                        state_name=self.state,
+                        status_message=(
+                            f'Tag de saída {exit_tag.tag_id} vista a {exit_tag.distance:.2f} m '
+                            'sem completar AprilTag + creeper! Iniciando giro 360° de busca.'
+                        ),
+                    )
+
                 inward_yaw = normalize_angle(self._exit_block_pose.yaw + math.pi)
                 err_in = normalize_angle(inward_yaw - pose.yaw)
                 if abs(err_in) > math.radians(25.0):
@@ -763,14 +849,15 @@ class MissionStateMachine:
                     status_message='Retornando para dentro do labirinto (bloqueio da Tag de saída 100).',
                 )
 
+            replan_interval = 10.0 if self._patrol_mode else self.cfg.exploration.replan_period_s
             need_plan = (
                 self.path_ctrl.is_done
-                or (snap.now_s - self._last_plan_s) >= self.cfg.exploration.replan_period_s
+                or (snap.now_s - self._last_plan_s) >= replan_interval
             )
             if need_plan:
                 ecfg = self.cfg.exploration
                 explore_costmap = self._costmap_with_entrance_wall(snap.costmap)
-                cur_target = self._current_frontier.target_xy if self._current_frontier is not None else None
+                cur_target = self._current_target_xy
                 cluster, path = select_best_frontier(
                     costmap=explore_costmap,
                     robot_xy=(pose.x, pose.y),
@@ -796,78 +883,111 @@ class MissionStateMachine:
                 self._last_plan_s = snap.now_s
                 if cluster is not None and path:
                     self._current_frontier = cluster
+                    self._current_target_xy = cluster.target_xy
+                    self._patrol_mode = False
                     self.path_ctrl.set_path(path, snap.now_s)
                 else:
-                    # Sem fronteiras restantes: tenta limpar blacklist uma vez
-                    if self._frontier_blacklist and self._blacklist_resets < 2:
-                        self._frontier_blacklist.clear()
-                        self._blacklist_resets += 1
-                        self._last_plan_s = -1e9
+                    # Fallback 1B (patrulha de cobertura): LiDAR já mapeou tudo, mas a câmera ainda
+                    # precisa visitar salas/cantos internos não percorridos!
+                    patrol_xy, patrol_path = select_unvisited_goal(
+                        costmap=explore_costmap,
+                        robot_xy=(pose.x, pose.y),
+                        visited_xy=self._visited_points,
+                        blacklist=self._frontier_blacklist,
+                        blacklist_radius_m=ecfg.frontier_blacklist_radius_m,
+                        robot_yaw=pose.yaw,
+                        is_forbidden_xy=self._is_forbidden_explore_xy,
+                    )
+                    if patrol_xy is None and len(self._visited_points) > 4:
+                        # Já percorreu todas as salas: reinicia o histórico para nova varredura limpa
+                        self._visited_points = [(pose.x, pose.y)]
+                        patrol_xy, patrol_path = select_unvisited_goal(
+                            costmap=explore_costmap,
+                            robot_xy=(pose.x, pose.y),
+                            visited_xy=self._visited_points,
+                            blacklist=self._frontier_blacklist,
+                            blacklist_radius_m=ecfg.frontier_blacklist_radius_m,
+                            robot_yaw=pose.yaw,
+                            is_forbidden_xy=self._is_forbidden_explore_xy,
+                        )
+                    if patrol_xy is not None and patrol_path:
+                        self._current_frontier = None
+                        self._current_target_xy = patrol_xy
+                        self._patrol_mode = True
+                        self.path_ctrl.set_path(patrol_path, snap.now_s)
+                    else:
+                        self._patrol_mode = False
+                        # Sem fronteiras nem áreas não visitadas: tenta limpar blacklist uma vez
+                        if self._frontier_blacklist and self._blacklist_resets < 2:
+                            self._frontier_blacklist.clear()
+                            self._blacklist_resets += 1
+                            self._last_plan_s = -1e9
+                            return MissionCommand(
+                                linear_x=0.0,
+                                angular_z=0.0,
+                                state_name=self.state,
+                                status_message='Fronteiras esgotadas; limpando blacklist e replanejando.',
+                            )
+                        # Se saída já foi estimada e estamos esperando saída, vai para ela
+                        if self.exit_pose_estimate is not None and self._ready_to_exit():
+                            self._enter_nav_to_exit(snap)
+                            return MissionCommand(
+                                state_name=self.state,
+                                status_message='Mapa explorado. Indo para a saída registrada (Tag 100).',
+                            )
+                        # Fallback 2 (anti-giro infinito): avança pela abertura livre do LiDAR
+                        # (nunca saindo pela entrada nem pela saída antes de cumprir objetivos)
+                        facing_entrance_out = (
+                            self._entrance_pose is not None
+                            and distance_2d((pose.x, pose.y), (self._entrance_pose.x, self._entrance_pose.y)) <= 1.2
+                            and abs(normalize_angle(pose.yaw - self._entrance_pose.yaw)) > math.radians(110.0)
+                        )
+                        facing_exit_out = (
+                            self._exit_block_pose is not None
+                            and not self._ready_to_exit()
+                            and distance_2d((pose.x, pose.y), (self._exit_block_pose.x, self._exit_block_pose.y)) <= 1.2
+                            and abs(normalize_angle(pose.yaw - self._exit_block_pose.yaw)) < math.radians(70.0)
+                        )
+                        if not facing_entrance_out and not facing_exit_out and snap.laser is not None and snap.laser.front >= 0.32:
+                            steer = 0.0
+                            if snap.laser.front_left < 0.35 or snap.laser.front_right < 0.35:
+                                steer = (
+                                    0.35 if snap.laser.front_left >= snap.laser.front_right else -0.35
+                                ) * self.cfg.laser.avoid_angular_vel
+                            vx, wz, _ = self._safe_cmd(
+                                VelocityCommand(linear_x=0.10, angular_z=steer),
+                                snap.laser,
+                                enable_laser=True,
+                            )
+                            return MissionCommand(
+                                linear_x=vx,
+                                angular_z=wz,
+                                state_name=self.state,
+                                status_message=(
+                                    'Sem fronteiras no costmap; avançando pela abertura do LiDAR '
+                                    f'(front={snap.laser.front:.2f} m).'
+                                ),
+                            )
+                        turn_dir = 1.0
+                        if snap.laser is not None and snap.laser.right > snap.laser.left:
+                            turn_dir = -1.0
                         return MissionCommand(
                             linear_x=0.0,
-                            angular_z=0.0,
-                            state_name=self.state,
-                            status_message='Fronteiras esgotadas; limpando blacklist e replanejando.',
-                        )
-                    # Se saída já foi estimada e estamos esperando saída, vai para ela
-                    if self.exit_pose_estimate is not None and self._ready_to_exit():
-                        self._enter_nav_to_exit(snap)
-                        return MissionCommand(
-                            state_name=self.state,
-                            status_message='Mapa explorado. Indo para a saída registrada (Tag 100).',
-                        )
-                    # Fallback 2 (anti-giro infinito): avança pela abertura livre do LiDAR
-                    # (nunca saindo pela entrada nem pela saída antes de cumprir objetivos)
-                    facing_entrance_out = (
-                        self._entrance_pose is not None
-                        and distance_2d((pose.x, pose.y), (self._entrance_pose.x, self._entrance_pose.y)) <= 1.2
-                        and abs(normalize_angle(pose.yaw - self._entrance_pose.yaw)) > math.radians(110.0)
-                    )
-                    facing_exit_out = (
-                        self._exit_block_pose is not None
-                        and not self._ready_to_exit()
-                        and distance_2d((pose.x, pose.y), (self._exit_block_pose.x, self._exit_block_pose.y)) <= 1.2
-                        and abs(normalize_angle(pose.yaw - self._exit_block_pose.yaw)) < math.radians(70.0)
-                    )
-                    if not facing_entrance_out and not facing_exit_out and snap.laser is not None and snap.laser.front >= 0.32:
-                        steer = 0.0
-                        if snap.laser.front_left < 0.35 or snap.laser.front_right < 0.35:
-                            steer = (
-                                0.35 if snap.laser.front_left >= snap.laser.front_right else -0.35
-                            ) * self.cfg.laser.avoid_angular_vel
-                        vx, wz, _ = self._safe_cmd(
-                            VelocityCommand(linear_x=0.10, angular_z=steer),
-                            snap.laser,
-                            enable_laser=True,
-                        )
-                        return MissionCommand(
-                            linear_x=vx,
-                            angular_z=wz,
+                            angular_z=turn_dir * self.cfg.exploration.initial_spin_vel,
                             state_name=self.state,
                             status_message=(
-                                'Sem fronteiras no costmap; avançando pela abertura do LiDAR '
-                                f'(front={snap.laser.front:.2f} m).'
+                                'Sem fronteiras navegáveis e parede à frente; girando para abertura '
+                                f'(pose=({pose.x:.2f},{pose.y:.2f}), nav={int(explore_costmap.navigable_mask.sum())}).'
                             ),
                         )
-                    turn_dir = 1.0
-                    if snap.laser is not None and snap.laser.right > snap.laser.left:
-                        turn_dir = -1.0
-                    return MissionCommand(
-                        linear_x=0.0,
-                        angular_z=turn_dir * self.cfg.exploration.initial_spin_vel,
-                        state_name=self.state,
-                        status_message=(
-                            'Sem fronteiras navegáveis e parede à frente; girando para abertura '
-                            f'(pose=({pose.x:.2f},{pose.y:.2f}), nav={int(explore_costmap.navigable_mask.sum())}).'
-                        ),
-                    )
 
             cmd = self.path_ctrl.step(pose, snap.now_s)
             vx, wz, blocked = self._safe_cmd(cmd, snap.laser, enable_laser=True)
 
             if self.path_ctrl.stuck:
-                if self._current_frontier is not None:
-                    self._frontier_blacklist.append(self._current_frontier.target_xy)
+                if self._current_target_xy is not None:
+                    self._frontier_blacklist.append(self._current_target_xy)
+                self._patrol_mode = False
                 self._start_recovery(snap)
                 return MissionCommand(
                     linear_x=0.0,
@@ -876,12 +996,13 @@ class MissionStateMachine:
                     status_message='Travamento detectado; iniciando manobra de recuperação.',
                 )
 
+            mode_label = 'Patrulhando área não visitada' if self._patrol_mode else 'Explorando fronteira'
             return MissionCommand(
                 linear_x=vx,
                 angular_z=wz,
                 state_name=self.state,
                 status_message=(
-                    f'Explorando fronteira ({self.path_ctrl.index + 1}/'
+                    f'{mode_label} ({self.path_ctrl.index + 1}/'
                     f'{max(1, len(self.path_ctrl.waypoints))})'
                     + (' [desvio laser]' if blocked else '')
                 ),

@@ -179,3 +179,75 @@ def select_best_frontier(
             return (cluster, path)
 
     return (None, None)
+
+
+def select_unvisited_goal(
+    costmap: OccupancyCostmap,
+    robot_xy: Tuple[float, float],
+    visited_xy: Sequence[Tuple[float, float]],
+    blacklist: Sequence[Tuple[float, float]] = (),
+    blacklist_radius_m: float = 0.25,
+    min_unvisited_dist_m: float = 0.50,
+    min_robot_dist_m: float = 0.35,
+    robot_yaw: Optional[float] = None,
+    is_forbidden_xy: Optional[Callable[[Tuple[float, float]], bool]] = None,
+    stride: int = 3,
+) -> Tuple[Optional[Tuple[float, float]], Optional[List[Tuple[float, float]]]]:
+    """Seleciona uma área livre já mapeada pelo LiDAR mas ainda não visitada pela câmera."""
+    reachable = _reachable_navigable_mask(costmap, robot_xy)
+    if reachable is None:
+        return (None, None)
+
+    ys, xs = np.nonzero(reachable)
+    if ys.size == 0:
+        return (None, None)
+
+    # Subamostragem regular para manter planejamento em poucos milissegundos
+    step = max(1, int(stride))
+    mask_sub = ((ys % step) == 0) & ((xs % step) == 0)
+    ys = ys[mask_sub]
+    xs = xs[mask_sub]
+    if ys.size == 0:
+        return (None, None)
+
+    wx = costmap.origin_x + (xs.astype(np.float64) + 0.5) * costmap.resolution
+    wy = costmap.origin_y + (ys.astype(np.float64) + 0.5) * costmap.resolution
+    dist_robot = np.hypot(wx - robot_xy[0], wy - robot_xy[1])
+
+    if visited_xy:
+        vis = np.asarray(visited_xy, dtype=np.float64)
+        dx = wx[:, None] - vis[None, :, 0]
+        dy = wy[:, None] - vis[None, :, 1]
+        min_vis_dist = np.min(np.hypot(dx, dy), axis=1)
+    else:
+        min_vis_dist = dist_robot.copy()
+
+    candidates: List[Tuple[float, Tuple[float, float]]] = []
+    for i in range(wx.size):
+        if dist_robot[i] < min_robot_dist_m:
+            continue
+        if min_vis_dist[i] < min_unvisited_dist_m:
+            continue
+        pt = (float(wx[i]), float(wy[i]))
+        if is_forbidden_xy is not None and is_forbidden_xy(pt):
+            continue
+        if any(distance_2d(pt, b) <= blacklist_radius_m for b in blacklist):
+            continue
+        soft = float(costmap.soft_cost[ys[i], xs[i]])
+        score = float(min_vis_dist[i]) / ((0.65 + 0.35 * float(dist_robot[i])) * (1.0 + 0.4 * soft))
+        if robot_yaw is not None:
+            bearing = math.atan2(pt[1] - robot_xy[1], pt[0] - robot_xy[0])
+            angle_diff = abs(normalize_angle(bearing - robot_yaw))
+            score *= 0.55 + 0.45 * (0.5 * (1.0 + math.cos(angle_diff)))
+        candidates.append((score, pt))
+
+    if not candidates:
+        return (None, None)
+
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    for _, pt in candidates[:16]:
+        path = astar_plan_world(costmap, robot_xy, pt, allow_unknown=False)
+        if path:
+            return (pt, path)
+
+    return (None, None)
