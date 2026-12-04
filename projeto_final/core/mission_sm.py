@@ -108,6 +108,8 @@ class MissionStateMachine:
         # Memória de missão
         self.initial_region_pose: Optional[Pose2D] = None
         self.entry_seen: bool = False
+        self._entry_tag_seen_dist: Optional[float] = None
+        self._home_tag_seen_dist: Optional[float] = None
         self.creeper_collected: bool = mission == 'm8'
         self.creeper_target_info: Optional[Dict[str, Any]] = None
         self.hidden_tag_confirmed: Optional[TagEstimate] = None
@@ -124,6 +126,7 @@ class MissionStateMachine:
 
         # Estado de exploração desconhecida
         self._entrance_pose: Optional[Pose2D] = None
+        self._exit_block_pose: Optional[Pose2D] = None
         self._explore_traveled_m: float = 0.0
         self._explore_prev_odom: Optional[Tuple[float, float]] = None
         self._spin_accum_rad: float = 0.0
@@ -137,6 +140,7 @@ class MissionStateMachine:
         self._exit_line_frames: int = 0
         self._blacklist_resets: int = 0
         self._acquire_line_start_s: Optional[float] = None
+        self._acquire_line_frames: int = 0
 
         # Estado de entrega da garra
         self._delivery_step: str = 'release'
@@ -228,7 +232,7 @@ class MissionStateMachine:
             creepers=snap.creepers,
             image_width=snap.image_width,
             max_dx_rel=vcfg.creeper_tag_max_dx_rel,
-            excluded_tag_ids=(tcfg.entry_tag_id, tcfg.exit_tag_id),
+            excluded_tag_ids=(tcfg.entry_tag_id, tcfg.exit_tag_id, tcfg.home_tag_id),
         )
 
         entry_tag = next((t for t in snap.tags if t.tag_id == tcfg.entry_tag_id), None)
@@ -259,6 +263,7 @@ class MissionStateMachine:
                     entry_tag_id=tcfg.entry_tag_id,
                     exit_tag_id=tcfg.exit_tag_id,
                     target_tag_id=tcfg.target_tag_id,
+                    home_tag_id=tcfg.home_tag_id,
                 )
                 for htag in hidden_tags:
                     if 0.05 < htag.distance <= tcfg.max_projection_dist_m:
@@ -346,6 +351,13 @@ class MissionStateMachine:
 
         # ---- 2. FOLLOW_OUTBOUND_LINE (Missões 3_ida, 4 e 9) ----
         if self.state == 'FOLLOW_OUTBOUND_LINE':
+            if entry_tag is not None:
+                if (
+                    self._entry_tag_seen_dist is None
+                    or entry_tag.distance < self._entry_tag_seen_dist
+                ):
+                    self._entry_tag_seen_dist = entry_tag.distance
+
             if entry_tag is not None and entry_tag.distance <= self.cfg.tags.entry_trigger_dist_m:
                 self.entry_seen = True
                 self._segment_start_odom = (
@@ -358,19 +370,57 @@ class MissionStateMachine:
                     state_name=self.state,
                     status_message=(
                         f'Tag de entrada {entry_tag.tag_id} detectada a {entry_tag.distance:.2f} m. '
-                        'Avançando para entrar no labirinto.'
+                        'Parando segue-linha e entrando no labirinto.'
                     ),
                 )
 
             cmd = self.line_ctrl.step(snap.line, snap.now_s, image_fresh=snap.image_fresh)
             if self.line_ctrl.timed_out:
                 return self._finish(False, 'Linha de ida perdida além do timeout.')
-            vx, wz, _ = self._safe_cmd(cmd, snap.laser, enable_laser=True)
+            vx, wz, blocked = self._safe_cmd(cmd, snap.laser, enable_laser=True)
+
+            # Fallback: já chegou perto da Tag 200 e a linha amarela acabou ou chegou na porta
+            fallback_dist = self.cfg.tags.entry_trigger_dist_m + 0.25
+            if (
+                self._entry_tag_seen_dist is not None
+                and self._entry_tag_seen_dist <= fallback_dist
+                and (
+                    (not snap.line.found and self.line_ctrl.lost_duration(snap.now_s) >= 0.8)
+                    or blocked
+                )
+            ):
+                self.entry_seen = True
+                self._segment_start_odom = (
+                    (snap.pose_odom.x, snap.pose_odom.y) if snap.pose_odom else None
+                )
+                self.state = 'ENTER_MAZE_ADVANCE'
+                return MissionCommand(
+                    linear_x=0.0,
+                    angular_z=0.0,
+                    state_name=self.state,
+                    status_message=(
+                        f'Tag de entrada {self.cfg.tags.entry_tag_id} já vista '
+                        f'(min={self._entry_tag_seen_dist:.2f} m) e fim da linha/porta atingido. '
+                        'Entrando no labirinto sem depender da linha amarela.'
+                    ),
+                )
+
+            if blocked:
+                msg = 'Obstáculo no LiDAR durante linha de ida.'
+            elif not snap.line.found:
+                msg = 'Linha de ida perdida (recuperando).'
+            elif entry_tag is not None:
+                msg = (
+                    f'Tag de entrada {entry_tag.tag_id} avistada '
+                    f'(dist={entry_tag.distance:.2f} m, gatilho={self.cfg.tags.entry_trigger_dist_m:.2f} m).'
+                )
+            else:
+                msg = 'Seguindo linha de ida em busca da Tag 200.'
             return MissionCommand(
                 linear_x=vx,
                 angular_z=wz,
                 state_name=self.state,
-                status_message='Seguindo linha de ida em busca da Tag 200.',
+                status_message=msg,
             )
 
         # ---- 3. ENTER_MAZE_ADVANCE (cruza a linha de entrada após Tag 200) ----
@@ -575,7 +625,9 @@ class MissionStateMachine:
                 self._spin_accum_rad += abs(delta)
                 self._spin_prev_yaw = pose.yaw
 
-            target_spin = math.radians(self.cfg.exploration.initial_spin_deg)
+            # Na M9 o Cartographer já está mapeando desde a linha amarela: giro rápido (45°) basta
+            spin_deg = 45.0 if self.mission == 'm9' else self.cfg.exploration.initial_spin_deg
+            target_spin = math.radians(spin_deg)
             if self._spin_accum_rad >= target_spin:
                 self.state = 'EXPLORE_UNKNOWN'
                 self._last_plan_s = -1e9
@@ -592,7 +644,7 @@ class MissionStateMachine:
                 state_name=self.state,
                 status_message=(
                     f'Varredura inicial SLAM ({math.degrees(self._spin_accum_rad):.0f}/'
-                    f'{self.cfg.exploration.initial_spin_deg:.0f} graus).'
+                    f'{spin_deg:.0f} graus).'
                 ),
             )
 
@@ -631,21 +683,32 @@ class MissionStateMachine:
                     blacklist_radius_m=ecfg.frontier_blacklist_radius_m,
                     min_cluster_cells=ecfg.min_frontier_cells,
                 )
+                # Fallback 1: se o muro virtual da entrada bloqueou o corredor estreito, tenta sem ele
+                # (mantendo o bloqueio temporário da saída Tag 100 ativo!)
+                if cluster is None or not path:
+                    fallback_cm = self._costmap_with_entrance_wall(snap.costmap, include_entrance=False)
+                    cluster, path = select_best_frontier(
+                        costmap=fallback_cm,
+                        robot_xy=(pose.x, pose.y),
+                        blacklist=self._frontier_blacklist,
+                        blacklist_radius_m=ecfg.frontier_blacklist_radius_m,
+                        min_cluster_cells=max(2, ecfg.min_frontier_cells - 1),
+                    )
                 self._last_plan_s = snap.now_s
                 if cluster is not None and path:
                     self._current_frontier = cluster
                     self.path_ctrl.set_path(path, snap.now_s)
                 else:
-                    # Sem fronteiras restantes: tenta limpar blacklist uma vez e fazer nova varredura
+                    # Sem fronteiras restantes: tenta limpar blacklist uma vez
                     if self._frontier_blacklist and self._blacklist_resets < 2:
                         self._frontier_blacklist.clear()
                         self._blacklist_resets += 1
-                        self._spin_accum_rad = 0.0
-                        self._spin_prev_yaw = None
-                        self.state = 'INITIAL_SCAN'
+                        self._last_plan_s = -1e9
                         return MissionCommand(
+                            linear_x=0.0,
+                            angular_z=0.0,
                             state_name=self.state,
-                            status_message='Fronteiras esgotadas; limpando blacklist e refazendo varredura.',
+                            status_message='Fronteiras esgotadas; limpando blacklist e replanejando.',
                         )
                     # Se saída já foi estimada e estamos esperando saída, vai para ela
                     if self.exit_pose_estimate is not None and self._ready_to_exit():
@@ -654,11 +717,38 @@ class MissionStateMachine:
                             state_name=self.state,
                             status_message='Mapa explorado. Indo para a saída registrada (Tag 100).',
                         )
+                    # Fallback 2 (anti-giro infinito): avança pela abertura livre do LiDAR para destravar o mapa
+                    if snap.laser is not None and snap.laser.front >= 0.32:
+                        steer = 0.0
+                        if snap.laser.front_left < 0.35 or snap.laser.front_right < 0.35:
+                            steer = (
+                                0.35 if snap.laser.front_left >= snap.laser.front_right else -0.35
+                            ) * self.cfg.laser.avoid_angular_vel
+                        vx, wz, _ = self._safe_cmd(
+                            VelocityCommand(linear_x=0.10, angular_z=steer),
+                            snap.laser,
+                            enable_laser=True,
+                        )
+                        return MissionCommand(
+                            linear_x=vx,
+                            angular_z=wz,
+                            state_name=self.state,
+                            status_message=(
+                                'Sem fronteiras no costmap; avançando pela abertura do LiDAR '
+                                f'(front={snap.laser.front:.2f} m).'
+                            ),
+                        )
+                    turn_dir = 1.0
+                    if snap.laser is not None and snap.laser.right > snap.laser.left:
+                        turn_dir = -1.0
                     return MissionCommand(
                         linear_x=0.0,
-                        angular_z=self.cfg.exploration.initial_spin_vel,
+                        angular_z=turn_dir * self.cfg.exploration.initial_spin_vel,
                         state_name=self.state,
-                        status_message='Sem fronteiras navegáveis no momento; girando para atualizar mapa.',
+                        status_message=(
+                            'Sem fronteiras navegáveis e parede à frente; girando para abertura '
+                            f'(pose=({pose.x:.2f},{pose.y:.2f}), nav={int(explore_costmap.navigable_mask.sum())}).'
+                        ),
                     )
 
             cmd = self.path_ctrl.step(pose, snap.now_s)
@@ -738,37 +828,45 @@ class MissionStateMachine:
                     status_message=f'Tag de saída 100 alcançada ({exit_tag.distance:.2f} m)! Atravessando saída.',
                 )
 
-            if self.exit_pose_estimate is None:
+            exit_goal = self.exit_pose_estimate
+            if exit_goal is None and self._exit_block_pose is not None:
+                exit_goal = (self._exit_block_pose.x, self._exit_block_pose.y)
+            if exit_goal is None:
                 self.state = 'EXPLORE_UNKNOWN'
                 return MissionCommand(
                     state_name=self.state,
                     status_message='Sem estimativa da saída; retornando à exploração.',
                 )
 
-            # Replaneja com A* até exit_pose_estimate se necessário
+            # Replaneja com A* até a saída (célula navegável em frente à Tag 100) se necessário
             if self.path_ctrl.is_done or (snap.now_s - self._last_plan_s) >= self.cfg.exploration.replan_period_s:
                 path = None
                 if snap.costmap is not None:
                     path = astar_plan_world(
                         snap.costmap,
                         (pose.x, pose.y),
-                        self.exit_pose_estimate,
+                        exit_goal,
                         allow_unknown=True,
                     )
                 if not path:
-                    path = [self.exit_pose_estimate]
+                    path = [exit_goal]
                 self.path_ctrl.set_path(path, snap.now_s)
                 self._last_plan_s = snap.now_s
 
             cmd = self.path_ctrl.step(pose, snap.now_s)
-            if self.path_ctrl.is_done or distance_2d((pose.x, pose.y), self.exit_pose_estimate) <= self.cfg.tags.exit_reach_dist_m:
+            dist_to_exit = distance_2d((pose.x, pose.y), exit_goal)
+            map_reach_tol = min(self.cfg.tags.exit_reach_dist_m, 0.55)
+            if dist_to_exit <= map_reach_tol or (self.path_ctrl.is_done and dist_to_exit <= 0.70):
                 self._segment_start_odom = (
                     (snap.pose_odom.x, snap.pose_odom.y) if snap.pose_odom else None
                 )
                 self.state = 'EXIT_MAZE_ADVANCE'
                 return MissionCommand(
                     state_name=self.state,
-                    status_message='Chegou à saída estimada. Atravessando para fora do labirinto.',
+                    status_message=(
+                        f'Chegou à saída estimada (dist={dist_to_exit:.2f} m). '
+                        'Atravessando para fora do labirinto.'
+                    ),
                 )
 
             vx, wz, _ = self._safe_cmd(cmd, snap.laser, enable_laser=True)
@@ -776,7 +874,7 @@ class MissionStateMachine:
                 linear_x=vx,
                 angular_z=wz,
                 state_name=self.state,
-                status_message='Navegando via A* até a Tag de saída (ID 100).',
+                status_message=f'Navegando via A* até a Tag de saída 100 (dist={dist_to_exit:.2f} m).',
             )
 
         # ---- 10. EXIT_MAZE_ADVANCE (cruza a saída do labirinto desconhecido) ----
@@ -787,10 +885,11 @@ class MissionStateMachine:
                 self._segment_start_odom = (snap.pose_odom.x, snap.pose_odom.y)
 
             traveled = distance_2d((snap.pose_odom.x, snap.pose_odom.y), self._segment_start_odom)
-            if traveled >= self.cfg.exploration.exit_advance_m or snap.line.found:
+            if traveled >= self.cfg.exploration.exit_advance_m:
                 if self.mission == 'm5':
                     return self._finish(True, 'Missão 5 concluída: saída do labirinto alcançada!')
                 self._acquire_line_start_s = snap.now_s
+                self._acquire_line_frames = 0
                 self.line_ctrl.reset(default_turn_sign=1.0)
                 self.state = 'ACQUIRE_RETURN_LINE'
                 return MissionCommand(
@@ -798,7 +897,14 @@ class MissionStateMachine:
                     status_message='Saída atravessada! Engatando na linha amarela de volta.',
                 )
 
-            cmd = VelocityCommand(linear_x=self.cfg.line_follower.entry_advance_vel, angular_z=0.0)
+            # Tag 100 fica próxima à parede de saída: se houver parede à frente, desvia para a abertura livre
+            steer = 0.0
+            if snap.laser is not None and snap.laser.front < 0.45:
+                left_open = min(snap.laser.front_left, snap.laser.left)
+                right_open = min(snap.laser.front_right, snap.laser.right)
+                steer = (0.45 if left_open >= right_open else -0.45) * self.cfg.laser.avoid_angular_vel
+
+            cmd = VelocityCommand(linear_x=self.cfg.line_follower.entry_advance_vel, angular_z=steer)
             vx, wz, _ = self._safe_cmd(cmd, snap.laser, enable_laser=True)
             return MissionCommand(
                 linear_x=vx,
@@ -810,25 +916,44 @@ class MissionStateMachine:
         # ---- 11. ACQUIRE_RETURN_LINE (busca a linha amarela após sair do labirinto) ----
         if self.state == 'ACQUIRE_RETURN_LINE':
             if snap.line.found:
-                self._return_traveled_m = 0.0
-                self._return_prev_odom = (
-                    (snap.pose_odom.x, snap.pose_odom.y) if snap.pose_odom else None
-                )
-                self.line_ctrl.reset(default_turn_sign=1.0)
-                self.state = 'FOLLOW_RETURN_LINE'
+                self._acquire_line_frames += 1
+                if self._acquire_line_frames >= 3:
+                    self._return_traveled_m = 0.0
+                    self._return_prev_odom = (
+                        (snap.pose_odom.x, snap.pose_odom.y) if snap.pose_odom else None
+                    )
+                    self.line_ctrl.reset(default_turn_sign=1.0)
+                    self.state = 'FOLLOW_RETURN_LINE'
+                    return MissionCommand(
+                        state_name=self.state,
+                        status_message='Linha amarela de volta encontrada! Seguindo até região inicial.',
+                    )
                 return MissionCommand(
+                    linear_x=0.0,
+                    angular_z=0.0,
                     state_name=self.state,
-                    status_message='Linha amarela de volta encontrada! Seguindo até região inicial.',
+                    status_message='Confirmando linha amarela de volta...',
                 )
+            self._acquire_line_frames = 0
             if self._acquire_line_start_s is None:
                 self._acquire_line_start_s = snap.now_s
-            if (snap.now_s - self._acquire_line_start_s) > self.cfg.line_follower.loss_timeout_s:
+            elapsed_acq = snap.now_s - self._acquire_line_start_s
+            if elapsed_acq > self.cfg.line_follower.loss_timeout_s:
                 return self._finish(False, 'Não encontrou a linha amarela de volta após a saída.')
+            # Se já girou mais de 8s sem ver a faixa, avança devagar pela abertura livre para alcançá-la
+            lin = 0.0
+            if elapsed_acq >= 8.0 and snap.laser is not None and snap.laser.front >= 0.35:
+                lin = 0.08
+            vx, wz, _ = self._safe_cmd(
+                VelocityCommand(linear_x=lin, angular_z=self.cfg.line_follower.recovery_angular_vel),
+                snap.laser,
+                enable_laser=True,
+            )
             return MissionCommand(
-                linear_x=0.0,
-                angular_z=self.cfg.line_follower.recovery_angular_vel,
+                linear_x=vx,
+                angular_z=wz,
                 state_name=self.state,
-                status_message='Girando lentamente para localizar a linha amarela de volta.',
+                status_message='Buscando a linha amarela de volta após a saída.',
             )
 
         # ---- 12. FOLLOW_RETURN_LINE (Missões 3_volta, 4, 8 e 9) ----
@@ -848,8 +973,31 @@ class MissionStateMachine:
                 target_init = self.cfg.known_maze.initial_region_center
 
             reached_initial = False
+            home_tag = next(
+                (t for t in snap.tags if t.tag_id == self.cfg.tags.home_tag_id),
+                None,
+            )
+            if home_tag is not None:
+                if (
+                    self._home_tag_seen_dist is None
+                    or home_tag.distance < self._home_tag_seen_dist
+                ):
+                    self._home_tag_seen_dist = home_tag.distance
+                if home_tag.distance <= self.cfg.tags.home_trigger_dist_m:
+                    reached_initial = True
+
             if (
-                target_init is not None
+                not reached_initial
+                and self._home_tag_seen_dist is not None
+                and self._home_tag_seen_dist <= 2.2
+                and not snap.line.found
+                and self.line_ctrl.lost_duration(snap.now_s) >= 0.4
+            ):
+                reached_initial = True
+
+            if (
+                not reached_initial
+                and target_init is not None
                 and pose is not None
                 and self._return_traveled_m >= self.cfg.line_follower.return_min_travel_m
                 and distance_2d((pose.x, pose.y), target_init)
@@ -866,7 +1014,8 @@ class MissionStateMachine:
                 <= 2.0 * self.cfg.line_follower.initial_region_radius_m
             )
             if (
-                not snap.line.found
+                not reached_initial
+                and not snap.line.found
                 and near_init_or_unknown
                 and self._return_traveled_m >= self.cfg.line_follower.return_min_travel_m
                 and self.line_ctrl.lost_duration(snap.now_s)
@@ -880,11 +1029,18 @@ class MissionStateMachine:
                 self._delivery_step = 'release'
                 self._delivery_backup_start = None
                 self.state = 'DELIVER_CREEPER'
+                if home_tag is not None and home_tag.distance <= self.cfg.tags.home_trigger_dist_m:
+                    arrive_msg = (
+                        f'Tag de entrega {home_tag.tag_id} detectada a {home_tag.distance:.2f} m! '
+                        'Iniciando entrega do creeper.'
+                    )
+                else:
+                    arrive_msg = 'Região inicial alcançada! Iniciando entrega do creeper.'
                 return MissionCommand(
                     linear_x=0.0,
                     angular_z=0.0,
                     state_name=self.state,
-                    status_message='Região inicial alcançada! Iniciando entrega do creeper.',
+                    status_message=arrive_msg,
                 )
 
             cmd = self.line_ctrl.step(snap.line, snap.now_s, image_fresh=snap.image_fresh)
@@ -993,20 +1149,39 @@ class MissionStateMachine:
         self._last_plan_s = -1e9
         self.path_ctrl.set_path([], snap.now_s)
 
-    def _costmap_with_entrance_wall(self, costmap: OccupancyCostmap) -> OccupancyCostmap:
-        """Fecha a entrada com um muro virtual atrás da pose inicial para não sair pelo lado errado."""
-        if self._entrance_pose is None or self.mission not in ('m5', 'm6', 'm7', 'm9'):
-            return costmap
-        ep = self._entrance_pose
-        back_dist = 0.35
-        half_width = 0.55
-        cx = ep.x - back_dist * math.cos(ep.yaw)
-        cy = ep.y - back_dist * math.sin(ep.yaw)
-        nx = -math.sin(ep.yaw)
-        ny = math.cos(ep.yaw)
-        p1 = (cx - half_width * nx, cy - half_width * ny)
-        p2 = (cx + half_width * nx, cy + half_width * ny)
-        return costmap.with_virtual_wall(p1, p2, thickness_cells=1)
+    def _costmap_with_entrance_wall(
+        self,
+        costmap: OccupancyCostmap,
+        include_entrance: bool = True,
+    ) -> OccupancyCostmap:
+        """Fecha a entrada (e temporariamente a saída enquanto objetivos não foram concluídos)."""
+        out = costmap
+        if include_entrance and self._entrance_pose is not None and self.mission in ('m5', 'm6', 'm7', 'm9'):
+            ep = self._entrance_pose
+            back_dist = 0.35
+            half_width = 0.55
+            cx = ep.x - back_dist * math.cos(ep.yaw)
+            cy = ep.y - back_dist * math.sin(ep.yaw)
+            nx = -math.sin(ep.yaw)
+            ny = math.cos(ep.yaw)
+            p1 = (cx - half_width * nx, cy - half_width * ny)
+            p2 = (cx + half_width * nx, cy + half_width * ny)
+            out = out.with_virtual_wall(p1, p2, thickness_cells=1)
+
+        # Muro virtual temporário na saída (Tag 100) enquanto creeper + AprilTag ainda não foram concluídos
+        if self._exit_block_pose is not None and not self._ready_to_exit():
+            xp = self._exit_block_pose
+            fwd_dist = 0.38
+            half_width = 0.75
+            cx = xp.x + fwd_dist * math.cos(xp.yaw)
+            cy = xp.y + fwd_dist * math.sin(xp.yaw)
+            nx = -math.sin(xp.yaw)
+            ny = math.cos(xp.yaw)
+            p1 = (cx - half_width * nx, cy - half_width * ny)
+            p2 = (cx + half_width * nx, cy + half_width * ny)
+            out = out.with_virtual_wall(p1, p2, thickness_cells=2)
+
+        return out
 
     def _check_unknown_maze_triggers(
         self,
@@ -1043,6 +1218,31 @@ class MissionStateMachine:
                     ),
                 )
 
+        # Proteção de saída antecipada (M6, M7 e M9): se chegar perto da Tag 100 sem concluir
+        # creeper + AprilTag, fecha muro virtual na saída e volta para dentro do labirinto!
+        if (
+            self.state == 'EXPLORE_UNKNOWN'
+            and self.mission in ('m6', 'm7', 'm9')
+            and not self._ready_to_exit()
+            and exit_tag is not None
+            and exit_tag.distance <= self.cfg.tags.exit_reach_dist_m
+        ):
+            pose = snap.pose_map
+            if pose is not None and self._exit_block_pose is None:
+                self._exit_block_pose = pose
+            if self._current_frontier is not None:
+                self._frontier_blacklist.append(self._current_frontier.target_xy)
+            self._start_recovery(snap)
+            return MissionCommand(
+                linear_x=0.0,
+                angular_z=0.0,
+                state_name=self.state,
+                status_message=(
+                    f'Tag de saída {exit_tag.tag_id} detectada a {exit_tag.distance:.2f} m '
+                    'antes de completar AprilTag + creeper! Bloqueando saída e voltando ao labirinto.'
+                ),
+            )
+
         # Missões 5, 8 e 9 (quando ambos os alvos já foram concluídos): saída detectada!
         if self._ready_to_exit():
             # Detecção primária: Tag de saída 100 já estimada no mapa
@@ -1059,45 +1259,45 @@ class MissionStateMachine:
                     ),
                 )
 
-            # Detecção secundária: linha amarela de volta visível de forma persistente na saída
-            # Ignora durante INITIAL_SCAN, perto da entrada ou antes de realmente explorar o labirinto
-            pose = snap.pose_map
-            entry_tag_visible = any(t.tag_id == self.cfg.tags.entry_tag_id for t in snap.tags)
-            far_from_entrance = (
-                self._entrance_pose is None
-                or (
-                    pose is not None
-                    and distance_2d((pose.x, pose.y), (self._entrance_pose.x, self._entrance_pose.y)) >= 1.5
+            # Detecção secundária (só ativa se exit_tag_id < 0, ou seja, sem tag de saída configurada)
+            if self.cfg.tags.exit_tag_id < 0:
+                pose = snap.pose_map
+                entry_tag_visible = any(t.tag_id == self.cfg.tags.entry_tag_id for t in snap.tags)
+                far_from_entrance = (
+                    self._entrance_pose is None
+                    or (
+                        pose is not None
+                        and distance_2d((pose.x, pose.y), (self._entrance_pose.x, self._entrance_pose.y)) >= 1.5
+                    )
                 )
-            )
-            explored_enough = self._explore_traveled_m >= 1.5
-            if (
-                snap.line.found
-                and self.state != 'INITIAL_SCAN'
-                and not entry_tag_visible
-                and far_from_entrance
-                and explored_enough
-            ):
-                self._exit_line_frames += 1
-                if self._exit_line_frames >= self.cfg.exploration.exit_line_confirm_frames:
-                    if self.mission == 'm5':
-                        return self._finish(
-                            True,
-                            'Missão 5 concluída: linha amarela de saída alcançada!',
+                explored_enough = self._explore_traveled_m >= 1.5
+                if (
+                    snap.line.found
+                    and self.state != 'INITIAL_SCAN'
+                    and not entry_tag_visible
+                    and far_from_entrance
+                    and explored_enough
+                ):
+                    self._exit_line_frames += 1
+                    if self._exit_line_frames >= self.cfg.exploration.exit_line_confirm_frames:
+                        if self.mission == 'm5':
+                            return self._finish(
+                                True,
+                                'Missão 5 concluída: linha amarela de saída alcançada!',
+                            )
+                        self._return_traveled_m = 0.0
+                        self._return_prev_odom = (
+                            (snap.pose_odom.x, snap.pose_odom.y) if snap.pose_odom else None
                         )
-                    self._return_traveled_m = 0.0
-                    self._return_prev_odom = (
-                        (snap.pose_odom.x, snap.pose_odom.y) if snap.pose_odom else None
-                    )
-                    self.line_ctrl.reset(default_turn_sign=1.0)
-                    self.state = 'FOLLOW_RETURN_LINE'
-                    return MissionCommand(
-                        linear_x=0.0,
-                        angular_z=0.0,
-                        state_name=self.state,
-                        status_message='Linha amarela de saída confirmada! Seguindo linha de volta.',
-                    )
-            else:
-                self._exit_line_frames = 0
+                        self.line_ctrl.reset(default_turn_sign=1.0)
+                        self.state = 'FOLLOW_RETURN_LINE'
+                        return MissionCommand(
+                            linear_x=0.0,
+                            angular_z=0.0,
+                            state_name=self.state,
+                            status_message='Linha amarela de saída confirmada! Seguindo linha de volta.',
+                        )
+                else:
+                    self._exit_line_frames = 0
 
         return None

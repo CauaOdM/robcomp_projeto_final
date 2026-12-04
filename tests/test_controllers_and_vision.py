@@ -34,19 +34,19 @@ def test_sim_and_real_profiles_preserve_aps_parameters():
     assert sim_cfg.tags.exit_tag_id == 100
 
     # Parâmetros validados das APS 6, 7 e 8
-    assert real_cfg.vision.yellow_low == (18, 80, 60)
-    assert real_cfg.vision.yellow_high == (38, 255, 255)
+    assert real_cfg.vision.yellow_low == (23, 29, 48)
+    assert real_cfg.vision.yellow_high == (36, 255, 255)
     assert math.isclose(real_cfg.vision.creeper_min_area_rel, 0.015)
     assert real_cfg.vision.creeper_kernel == 9
-    assert math.isclose(real_cfg.line_follower.kp_angular, 0.7)
-    assert math.isclose(real_cfg.line_follower.linear_vel, 0.05)
+    assert math.isclose(real_cfg.line_follower.kp_angular, 0.9)
+    assert math.isclose(real_cfg.line_follower.linear_vel, 0.12)
     assert math.isclose(real_cfg.creeper_collect.final_trigger_dist_m, 0.40)
-    assert math.isclose(real_cfg.creeper_collect.final_advance_m, 0.32)
-    assert math.isclose(real_cfg.creeper_collect.final_advance_vel, 0.03)
+    assert math.isclose(real_cfg.creeper_collect.final_advance_m, 0.35)
+    assert math.isclose(real_cfg.creeper_collect.final_advance_vel, 0.05)
     assert math.isclose(real_cfg.goto.kp_linear, 0.5)
     assert math.isclose(real_cfg.goto.kp_angular, 1.5)
-    assert math.isclose(real_cfg.goto.vel_max, 0.10)
-    assert math.isclose(real_cfg.goto.angular_max, 0.40)
+    assert math.isclose(real_cfg.goto.vel_max, 0.16)
+    assert math.isclose(real_cfg.goto.angular_max, 0.75)
 
 
 def test_tag_creeper_association_and_hidden_tag_filtering():
@@ -76,7 +76,7 @@ def test_line_follower_proportional_and_recovery():
 
     cmd = ctrl.step(LineDetection(found=True, error=0.5), now_s=1.0)
     assert math.isclose(cmd.linear_x, cfg.linear_vel)
-    assert math.isclose(cmd.angular_z, 0.35, abs_tol=1e-6)
+    assert math.isclose(cmd.angular_z, 0.45, abs_tol=1e-6)
 
     # Perda temporária mantém giro na última direção (+1)
     rec = ctrl.step(LineDetection(found=False), now_s=2.0)

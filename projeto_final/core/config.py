@@ -33,12 +33,14 @@ class FramesConfig:
 class TagsConfig:
     entry_tag_id: int = 200
     exit_tag_id: int = 100
+    home_tag_id: int = 250
     target_tag_id: Optional[int] = None
     target_creeper_id: Optional[int] = None
     target_creeper_color: Optional[str] = None
     timeout_s: float = 1.0
     entry_trigger_dist_m: float = 0.65
     exit_reach_dist_m: float = 0.45
+    home_trigger_dist_m: float = 0.85
     camera_hfov_deg: float = 62.2
     camera_offset_x_m: float = 0.06
     max_projection_dist_m: float = 2.5

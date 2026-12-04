@@ -49,6 +49,8 @@ class MissionNode(Node):
         self.declare_parameter('camera_topic', '')
         self.declare_parameter('entry_tag_id', -1)
         self.declare_parameter('exit_tag_id', -1)
+        self.declare_parameter('home_tag_id', -1)
+        self.declare_parameter('entry_trigger_dist_m', -1.0)
         self.declare_parameter('target_tag_id', -1)
         self.declare_parameter('target_creeper_id', -1)
         self.declare_parameter('target_creeper_color', '')
@@ -78,6 +80,14 @@ class MissionNode(Node):
         exit_override = int(self.get_parameter('exit_tag_id').value)
         if exit_override >= 0:
             self.cfg.tags.exit_tag_id = exit_override
+
+        home_override = int(self.get_parameter('home_tag_id').value)
+        if home_override >= 0:
+            self.cfg.tags.home_tag_id = home_override
+
+        entry_dist_override = float(self.get_parameter('entry_trigger_dist_m').value)
+        if entry_dist_override > 0.0:
+            self.cfg.tags.entry_trigger_dist_m = entry_dist_override
 
         target_tag_override = int(self.get_parameter('target_tag_id').value)
         if target_tag_override >= 0:
@@ -160,7 +170,8 @@ class MissionNode(Node):
         self.get_logger().info(
             f'MissionNode iniciado | missão={mission} | perfil={robot_mode} | '
             f'câmera={self.cfg.topics.camera_compressed} | '
-            f'tag_entrada={self.cfg.tags.entry_tag_id} | tag_saida={self.cfg.tags.exit_tag_id}'
+            f'tag_entrada={self.cfg.tags.entry_tag_id} | tag_saida={self.cfg.tags.exit_tag_id} | '
+            f'tag_entrega={self.cfg.tags.home_tag_id}'
         )
 
     def stop_robot(self) -> None:
@@ -247,6 +258,9 @@ class MissionNode(Node):
             elif t.tag_id == self.cfg.tags.exit_tag_id:
                 color = (0, 165, 255)
                 label = f'SAIDA {t.tag_id} ({t.distance:.2f}m)'
+            elif t.tag_id == self.cfg.tags.home_tag_id:
+                color = (255, 255, 0)
+                label = f'ENTREGA {t.tag_id} ({t.distance:.2f}m)'
             cv2.circle(vis, (int(t.cx), int(t.cy)), 7, color, -1)
             cv2.putText(
                 vis, label, (int(t.cx) + 8, int(t.cy)),
@@ -256,7 +270,7 @@ class MissionNode(Node):
         matches = associate_tags_and_creepers(
             tags, self._creepers, self._image_width,
             self.cfg.vision.creeper_tag_max_dx_rel,
-            (self.cfg.tags.entry_tag_id, self.cfg.tags.exit_tag_id),
+            (self.cfg.tags.entry_tag_id, self.cfg.tags.exit_tag_id, self.cfg.tags.home_tag_id),
         )
         for m in matches:
             cv2.line(

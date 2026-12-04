@@ -91,6 +91,36 @@ def find_frontiers(
     return clusters
 
 
+def _reachable_navigable_mask(
+    costmap: OccupancyCostmap,
+    robot_xy: Tuple[float, float],
+) -> Optional[np.ndarray]:
+    """Calcula a máscara de células navegáveis conectadas à posição atual do robô (BFS 8-conectado)."""
+    start_gx, start_gy = costmap.world_to_grid(robot_xy[0], robot_xy[1])
+    start = costmap.nearest_navigable_cell(start_gx, start_gy, max_radius_cells=12, allow_unknown=False)
+    if start is None:
+        return None
+
+    h, w = costmap.navigable_mask.shape
+    nav = costmap.navigable_mask
+    reachable = np.zeros((h, w), dtype=bool)
+    sx, sy = start
+    reachable[sy, sx] = True
+    queue = deque([(sx, sy)])
+
+    while queue:
+        cx, cy = queue.popleft()
+        for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, 1), (1, -1), (-1, -1)):
+            nx, ny = cx + dx, cy + dy
+            if 0 <= nx < w and 0 <= ny < h and not reachable[ny, nx] and nav[ny, nx]:
+                if dx != 0 and dy != 0 and not (nav[cy, nx] and nav[ny, cx]):
+                    continue
+                reachable[ny, nx] = True
+                queue.append((nx, ny))
+
+    return reachable
+
+
 def select_best_frontier(
     costmap: OccupancyCostmap,
     robot_xy: Tuple[float, float],
@@ -107,8 +137,15 @@ def select_best_frontier(
     if not clusters:
         return (None, None)
 
+    reachable = _reachable_navigable_mask(costmap, robot_xy)
+    if reachable is None:
+        return (None, None)
+
     candidates: List[Tuple[float, FrontierCluster]] = []
     for cluster in clusters:
+        gx, gy = costmap.world_to_grid(cluster.target_xy[0], cluster.target_xy[1])
+        if not costmap.in_bounds(gx, gy) or not reachable[gy, gx]:
+            continue
         if any(distance_2d(cluster.target_xy, b) <= blacklist_radius_m for b in blacklist):
             continue
         dist = distance_2d(robot_xy, cluster.target_xy)
@@ -120,8 +157,8 @@ def select_best_frontier(
 
     candidates.sort(key=lambda item: item[0], reverse=True)
 
-    # Verifica alcançabilidade com A* começando pelas fronteiras melhor ranqueadas
-    for _, cluster in candidates[:8]:
+    # Planeja com A* somente entre fronteiras comprovadamente conectadas ao robô
+    for _, cluster in candidates:
         path = astar_plan_world(costmap, robot_xy, cluster.target_xy, allow_unknown=False)
         if path:
             return (cluster, path)

@@ -119,15 +119,16 @@ def extract_hidden_tags(
     entry_tag_id: int = 200,
     exit_tag_id: int = 100,
     target_tag_id: Optional[int] = None,
+    home_tag_id: int = 250,
 ) -> List[TagObservation]:
     """Filtra os AprilTags escondidos (Missões 7 e 9).
 
-    Exclui explicitamente a tag de entrada (200), a tag de saída (100) e qualquer
-    tag já associada a um creeper. Se `target_tag_id` for especificado, retorna apenas
-    esse ID.
+    Exclui explicitamente a tag de entrada (200), a tag de saída (100), a tag de
+    entrega/início (250) e qualquer tag já associada a um creeper. Se `target_tag_id`
+    for especificado, retorna apenas esse ID.
     """
     creeper_ids = {m.tag_id for m in creeper_matches}
-    infra_ids = {entry_tag_id, exit_tag_id}
+    infra_ids = {entry_tag_id, exit_tag_id, home_tag_id}
     result: List[TagObservation] = []
 
     for tag in tags:

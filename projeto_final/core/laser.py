@@ -104,7 +104,7 @@ def apply_laser_safety(
     if linear_x == 0.0:
         return (0.0, angular_z, False)
 
-    front_eff = min(sectors.front, sectors.front_left + 0.04, sectors.front_right + 0.04)
+    front_eff = min(sectors.front, sectors.front_left + 0.07, sectors.front_right + 0.07)
 
     if front_eff <= stop_dist_m:
         # Escolhe girar para o lado mais aberto

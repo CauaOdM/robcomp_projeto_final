@@ -50,6 +50,16 @@ def generate_launch_description() -> LaunchDescription:
             description='Override opcional do ID da AprilTag de saída (-1 mantém o do JSON).',
         ),
         DeclareLaunchArgument(
+            'home_tag_id',
+            default_value='-1',
+            description='Override opcional do ID da AprilTag de entrega/início (-1 mantém o do JSON, padrão 250).',
+        ),
+        DeclareLaunchArgument(
+            'entry_trigger_dist_m',
+            default_value='-1.0',
+            description='Override opcional da distância de disparo da Tag de entrada (-1.0 mantém o do JSON).',
+        ),
+        DeclareLaunchArgument(
             'target_tag_id',
             default_value='-1',
             description='Override opcional do ID da AprilTag escondida alvo (-1 aceita qualquer uma).',
@@ -92,6 +102,8 @@ def generate_launch_description() -> LaunchDescription:
                 'camera_topic': ParameterValue(LaunchConfiguration('camera_topic'), value_type=str),
                 'entry_tag_id': ParameterValue(LaunchConfiguration('entry_tag_id'), value_type=int),
                 'exit_tag_id': ParameterValue(LaunchConfiguration('exit_tag_id'), value_type=int),
+                'home_tag_id': ParameterValue(LaunchConfiguration('home_tag_id'), value_type=int),
+                'entry_trigger_dist_m': ParameterValue(LaunchConfiguration('entry_trigger_dist_m'), value_type=float),
                 'target_tag_id': ParameterValue(LaunchConfiguration('target_tag_id'), value_type=int),
                 'target_creeper_id': ParameterValue(LaunchConfiguration('target_creeper_id'), value_type=int),
                 'target_creeper_color': ParameterValue(LaunchConfiguration('target_creeper_color'), value_type=str),

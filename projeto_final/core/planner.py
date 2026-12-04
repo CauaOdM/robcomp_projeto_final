@@ -97,10 +97,10 @@ def astar_plan_grid(
 ) -> Optional[List[Tuple[int, int]]]:
     """Planeja caminho em células da grade usando A* com prevenção de corte de quina."""
     start = costmap.nearest_navigable_cell(
-        start_cell[0], start_cell[1], max_radius_cells=8, allow_unknown=allow_unknown
+        start_cell[0], start_cell[1], max_radius_cells=12, allow_unknown=allow_unknown
     )
     goal = costmap.nearest_navigable_cell(
-        goal_cell[0], goal_cell[1], max_radius_cells=8, allow_unknown=allow_unknown
+        goal_cell[0], goal_cell[1], max_radius_cells=12, allow_unknown=allow_unknown
     )
     if start is None or goal is None:
         return None

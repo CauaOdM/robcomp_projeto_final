@@ -120,7 +120,7 @@ class PoseProvider:
                     map_frame,
                     candidate_base,
                     Time(),
-                    timeout=Duration(seconds=0.02),
+                    timeout=Duration(seconds=0.0),
                 )
                 t = tf_msg.transform.translation
                 q = tf_msg.transform.rotation
@@ -140,7 +140,7 @@ class PoseProvider:
                     map_frame,
                     odom_frame,
                     Time(),
-                    timeout=Duration(seconds=0.02),
+                    timeout=Duration(seconds=0.0),
                 )
                 t = tf_msg.transform.translation
                 q = tf_msg.transform.rotation
