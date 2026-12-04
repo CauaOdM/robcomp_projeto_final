@@ -669,6 +669,100 @@ class MissionStateMachine:
             if self._entrance_pose is None and self.mission in ('m5', 'm6', 'm7', 'm9'):
                 self._entrance_pose = pose
 
+            # Proteção ativa: impede o robô de voltar pela entrada (Tag 200) para fora do labirinto
+            if (
+                self._entrance_pose is not None
+                and self.mission in ('m5', 'm6', 'm7', 'm9')
+                and (
+                    self._is_behind_entrance((pose.x, pose.y), margin_m=-0.12)
+                    or (
+                        entry_tag is not None
+                        and entry_tag.distance <= 1.2
+                        and distance_2d((pose.x, pose.y), (self._entrance_pose.x, self._entrance_pose.y)) <= 1.2
+                    )
+                )
+            ):
+                if self._current_frontier is not None:
+                    self._frontier_blacklist.append(self._current_frontier.target_xy)
+                self.path_ctrl.set_path([], snap.now_s)
+                self._last_plan_s = -1e9
+                err_in = normalize_angle(self._entrance_pose.yaw - pose.yaw)
+                if abs(err_in) > math.radians(25.0):
+                    wz = max(
+                        -self.cfg.goto.angular_max,
+                        min(self.cfg.goto.angular_max, self.cfg.goto.kp_angular * err_in),
+                    )
+                    return MissionCommand(
+                        linear_x=0.0,
+                        angular_z=wz,
+                        state_name=self.state,
+                        status_message='Bloqueando retorno pela entrada; realinhando para dentro do labirinto.',
+                    )
+                vx, wz, _ = self._safe_cmd(
+                    VelocityCommand(linear_x=0.12, angular_z=0.0),
+                    snap.laser,
+                    enable_laser=True,
+                )
+                return MissionCommand(
+                    linear_x=vx,
+                    angular_z=wz,
+                    state_name=self.state,
+                    status_message='Avançando de volta para dentro do labirinto (bloqueio de entrada).',
+                )
+
+            # Proteção ativa na saída (Tag 100): nunca avança além dela sem cumprir AprilTag + creeper
+            exit_guard_dist = max(self.cfg.tags.exit_reach_dist_m + 0.55, 1.10)
+            if (
+                self.mission in ('m6', 'm7', 'm9')
+                and not self._ready_to_exit()
+                and (
+                    (exit_tag is not None and exit_tag.distance <= exit_guard_dist)
+                    or self._is_beyond_exit((pose.x, pose.y), margin_m=-0.05)
+                )
+            ):
+                if self._exit_block_pose is None:
+                    if self.exit_pose_estimate is not None:
+                        exit_yaw = math.atan2(
+                            self.exit_pose_estimate[1] - pose.y,
+                            self.exit_pose_estimate[0] - pose.x,
+                        )
+                    else:
+                        exit_yaw = pose.yaw
+                    anchor_x = pose.x + 0.25 * math.cos(exit_yaw)
+                    anchor_y = pose.y + 0.25 * math.sin(exit_yaw)
+                    self._exit_block_pose = Pose2D(x=anchor_x, y=anchor_y, yaw=exit_yaw)
+                if self._current_frontier is not None:
+                    self._frontier_blacklist.append(self._current_frontier.target_xy)
+                self.path_ctrl.set_path([], snap.now_s)
+                self._last_plan_s = -1e9
+                inward_yaw = normalize_angle(self._exit_block_pose.yaw + math.pi)
+                err_in = normalize_angle(inward_yaw - pose.yaw)
+                if abs(err_in) > math.radians(25.0):
+                    wz = max(
+                        -self.cfg.goto.angular_max,
+                        min(self.cfg.goto.angular_max, self.cfg.goto.kp_angular * err_in),
+                    )
+                    return MissionCommand(
+                        linear_x=0.0,
+                        angular_z=wz,
+                        state_name=self.state,
+                        status_message=(
+                            f'Saída (Tag {self.cfg.tags.exit_tag_id}) bloqueada até cumprir '
+                            'AprilTag + creeper; virando de volta para o labirinto.'
+                        ),
+                    )
+                vx, wz, _ = self._safe_cmd(
+                    VelocityCommand(linear_x=0.12, angular_z=0.0),
+                    snap.laser,
+                    enable_laser=True,
+                )
+                return MissionCommand(
+                    linear_x=vx,
+                    angular_z=wz,
+                    state_name=self.state,
+                    status_message='Retornando para dentro do labirinto (bloqueio da Tag de saída 100).',
+                )
+
             need_plan = (
                 self.path_ctrl.is_done
                 or (snap.now_s - self._last_plan_s) >= self.cfg.exploration.replan_period_s
@@ -676,23 +770,28 @@ class MissionStateMachine:
             if need_plan:
                 ecfg = self.cfg.exploration
                 explore_costmap = self._costmap_with_entrance_wall(snap.costmap)
+                cur_target = self._current_frontier.target_xy if self._current_frontier is not None else None
                 cluster, path = select_best_frontier(
                     costmap=explore_costmap,
                     robot_xy=(pose.x, pose.y),
                     blacklist=self._frontier_blacklist,
                     blacklist_radius_m=ecfg.frontier_blacklist_radius_m,
                     min_cluster_cells=ecfg.min_frontier_cells,
+                    robot_yaw=pose.yaw,
+                    current_target_xy=cur_target,
+                    is_forbidden_xy=self._is_forbidden_explore_xy,
                 )
-                # Fallback 1: se o muro virtual da entrada bloqueou o corredor estreito, tenta sem ele
-                # (mantendo o bloqueio temporário da saída Tag 100 ativo!)
+                # Fallback 1: relaxa tamanho mínimo de fronteira MAS mantém muro da entrada e da saída!
                 if cluster is None or not path:
-                    fallback_cm = self._costmap_with_entrance_wall(snap.costmap, include_entrance=False)
                     cluster, path = select_best_frontier(
-                        costmap=fallback_cm,
+                        costmap=explore_costmap,
                         robot_xy=(pose.x, pose.y),
                         blacklist=self._frontier_blacklist,
                         blacklist_radius_m=ecfg.frontier_blacklist_radius_m,
                         min_cluster_cells=max(2, ecfg.min_frontier_cells - 1),
+                        robot_yaw=pose.yaw,
+                        current_target_xy=cur_target,
+                        is_forbidden_xy=self._is_forbidden_explore_xy,
                     )
                 self._last_plan_s = snap.now_s
                 if cluster is not None and path:
@@ -717,8 +816,20 @@ class MissionStateMachine:
                             state_name=self.state,
                             status_message='Mapa explorado. Indo para a saída registrada (Tag 100).',
                         )
-                    # Fallback 2 (anti-giro infinito): avança pela abertura livre do LiDAR para destravar o mapa
-                    if snap.laser is not None and snap.laser.front >= 0.32:
+                    # Fallback 2 (anti-giro infinito): avança pela abertura livre do LiDAR
+                    # (nunca saindo pela entrada nem pela saída antes de cumprir objetivos)
+                    facing_entrance_out = (
+                        self._entrance_pose is not None
+                        and distance_2d((pose.x, pose.y), (self._entrance_pose.x, self._entrance_pose.y)) <= 1.2
+                        and abs(normalize_angle(pose.yaw - self._entrance_pose.yaw)) > math.radians(110.0)
+                    )
+                    facing_exit_out = (
+                        self._exit_block_pose is not None
+                        and not self._ready_to_exit()
+                        and distance_2d((pose.x, pose.y), (self._exit_block_pose.x, self._exit_block_pose.y)) <= 1.2
+                        and abs(normalize_angle(pose.yaw - self._exit_block_pose.yaw)) < math.radians(70.0)
+                    )
+                    if not facing_entrance_out and not facing_exit_out and snap.laser is not None and snap.laser.front >= 0.32:
                         steer = 0.0
                         if snap.laser.front_left < 0.35 or snap.laser.front_right < 0.35:
                             steer = (
@@ -1149,6 +1260,39 @@ class MissionStateMachine:
         self._last_plan_s = -1e9
         self.path_ctrl.set_path([], snap.now_s)
 
+    def _is_behind_entrance(
+        self,
+        xy: Tuple[float, float],
+        margin_m: float = -0.05,
+    ) -> bool:
+        """Retorna True se o ponto estiver atrás da entrada (fora do labirinto)."""
+        if self._entrance_pose is None or self.mission not in ('m5', 'm6', 'm7', 'm9'):
+            return False
+        ep = self._entrance_pose
+        dx = xy[0] - ep.x
+        dy = xy[1] - ep.y
+        proj = dx * math.cos(ep.yaw) + dy * math.sin(ep.yaw)
+        perp = abs(-dx * math.sin(ep.yaw) + dy * math.cos(ep.yaw))
+        return proj < margin_m and perp <= 1.6
+
+    def _is_beyond_exit(
+        self,
+        xy: Tuple[float, float],
+        margin_m: float = 0.05,
+    ) -> bool:
+        """Retorna True se o ponto estiver além da Tag 100 enquanto objetivos não foram concluídos."""
+        if self._exit_block_pose is None or self._ready_to_exit():
+            return False
+        xp = self._exit_block_pose
+        dx = xy[0] - xp.x
+        dy = xy[1] - xp.y
+        proj = dx * math.cos(xp.yaw) + dy * math.sin(xp.yaw)
+        perp = abs(-dx * math.sin(xp.yaw) + dy * math.cos(xp.yaw))
+        return proj > margin_m and perp <= 1.6
+
+    def _is_forbidden_explore_xy(self, xy: Tuple[float, float]) -> bool:
+        return self._is_behind_entrance(xy) or self._is_beyond_exit(xy)
+
     def _costmap_with_entrance_wall(
         self,
         costmap: OccupancyCostmap,
@@ -1158,21 +1302,21 @@ class MissionStateMachine:
         out = costmap
         if include_entrance and self._entrance_pose is not None and self.mission in ('m5', 'm6', 'm7', 'm9'):
             ep = self._entrance_pose
-            back_dist = 0.35
-            half_width = 0.55
+            back_dist = 0.28
+            half_width = 1.15
             cx = ep.x - back_dist * math.cos(ep.yaw)
             cy = ep.y - back_dist * math.sin(ep.yaw)
             nx = -math.sin(ep.yaw)
             ny = math.cos(ep.yaw)
             p1 = (cx - half_width * nx, cy - half_width * ny)
             p2 = (cx + half_width * nx, cy + half_width * ny)
-            out = out.with_virtual_wall(p1, p2, thickness_cells=1)
+            out = out.with_virtual_wall(p1, p2, thickness_cells=2)
 
-        # Muro virtual temporário na saída (Tag 100) enquanto creeper + AprilTag ainda não foram concluídos
+        # Muro virtual temporário largo (2,30 m) na saída (Tag 100) enquanto objetivos não concluídos
         if self._exit_block_pose is not None and not self._ready_to_exit():
             xp = self._exit_block_pose
-            fwd_dist = 0.38
-            half_width = 0.75
+            fwd_dist = 0.15
+            half_width = 1.15
             cx = xp.x + fwd_dist * math.cos(xp.yaw)
             cy = xp.y + fwd_dist * math.sin(xp.yaw)
             nx = -math.sin(xp.yaw)
@@ -1217,31 +1361,6 @@ class MissionStateMachine:
                         f'{candidate.distance:.2f} m! Iniciando coleta.'
                     ),
                 )
-
-        # Proteção de saída antecipada (M6, M7 e M9): se chegar perto da Tag 100 sem concluir
-        # creeper + AprilTag, fecha muro virtual na saída e volta para dentro do labirinto!
-        if (
-            self.state == 'EXPLORE_UNKNOWN'
-            and self.mission in ('m6', 'm7', 'm9')
-            and not self._ready_to_exit()
-            and exit_tag is not None
-            and exit_tag.distance <= self.cfg.tags.exit_reach_dist_m
-        ):
-            pose = snap.pose_map
-            if pose is not None and self._exit_block_pose is None:
-                self._exit_block_pose = pose
-            if self._current_frontier is not None:
-                self._frontier_blacklist.append(self._current_frontier.target_xy)
-            self._start_recovery(snap)
-            return MissionCommand(
-                linear_x=0.0,
-                angular_z=0.0,
-                state_name=self.state,
-                status_message=(
-                    f'Tag de saída {exit_tag.tag_id} detectada a {exit_tag.distance:.2f} m '
-                    'antes de completar AprilTag + creeper! Bloqueando saída e voltando ao labirinto.'
-                ),
-            )
 
         # Missões 5, 8 e 9 (quando ambos os alvos já foram concluídos): saída detectada!
         if self._ready_to_exit():

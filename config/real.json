@@ -118,7 +118,7 @@
     "occupied_threshold": 50,
     "min_frontier_cells": 3,
     "frontier_blacklist_radius_m": 0.25,
-    "replan_period_s": 1.5,
+    "replan_period_s": 3.5,
     "stuck_window_s": 6.0,
     "stuck_min_progress_m": 0.08,
     "recovery_backup_s": 1.0,
